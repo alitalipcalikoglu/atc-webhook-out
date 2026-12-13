@@ -1,3 +1,4 @@
+import { ApiKeyAuth as CoreApiKeyAuth } from '@atc-web/atc-service-core/auth';
 import { ConfigError, EnvReader, parseApiKeys, parseAudit, parseTarget } from '@atc-web/atc-service-core/config';
 
 /** @typedef {import('./types.js').ApiKey} ApiKey */
@@ -86,7 +87,7 @@ export class Config {
     if (heartbeatMs >= leaseMs) throw new ConfigError('HEARTBEAT_MS must be less than LEASE_MS');
 
     return new Config({
-      port: r.integer('PORT', 3009, { min: 0, max: 65535 }),
+      port: r.port('PORT', 3009),
       host: r.optional('HOST') || '0.0.0.0',
       logLevel: r.optional('LOG_LEVEL') || 'info',
       trustProxy: r.boolean('TRUST_PROXY', false),
@@ -125,7 +126,7 @@ export class Config {
    * @returns {ApiKey[]}
    */
   static #parseApiKeys(raw) {
-    return parseApiKeys(raw, 'WEBHOOK_API_KEYS', { roles: ['read', 'write', 'readwrite', 'publish'], minSecretLength: Config.MIN_SECRET_LENGTH, roleErrorMessage: () => 'must be read, write, readwrite or publish' })
+    return parseApiKeys(raw, 'WEBHOOK_API_KEYS', { roles: [...CoreApiKeyAuth.ROLES, 'publish'], minSecretLength: Config.MIN_SECRET_LENGTH })
       .map(({ id, secret, role }) => ({ id, secret, role: /** @type {KeyRole} */ (role) }));
   }
 

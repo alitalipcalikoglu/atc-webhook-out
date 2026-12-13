@@ -39,7 +39,7 @@ npm run typecheck
 - **A subscription** is a receiver: `name`, `url`, event patterns (`order.paid`, `order.*`, `*`), custom `X-*` headers, a signing secret shown once at creation and stored encrypted (`SECRETS_KEY`, AES-256-GCM). Status `active`, `paused` (by an operator) or `disabled` (automatically, after `DISABLE_AFTER_FAILURES` consecutive dead deliveries). Paused and disabled subscribers receive no new events; their queued deliveries wait.
 - **An event** is `{ type, data }` from a backend, optionally with an `Idempotency-Key` header (per publishing key). Publishing stores the event and queues one **delivery** per matching active subscription in the same transaction; `202` means queued for everyone.
 - **A delivery** is one event to one subscriber through every attempt: `pending` → `running` → `succeeded` / `failed`, or `retrying` between attempts on `RETRY_SCHEDULE_SEC` (default 1 min, 5 min, 30 min, 2 h, 6 h, 24 h). `5xx`, `408`, `425`, `429`, timeouts and connection errors retry; other `4xx`, `3xx` and blocked targets fail at once. Interrupted attempts are retried after a restart.
-- **Every call** carries `X-Webhook-Id` (event), `X-Webhook-Event`, `X-Webhook-Delivery`, `X-Webhook-Attempt`, `X-Webhook-Subscription`, `X-Webhook-Timestamp` and `X-Webhook-Signature` (`t=<unix>,v1=HMAC-SHA256(secret, "<t>.<body>")`, two `v1` values during a secret rotation). Only `2xx` is success; redirects are not followed.
+- **Every call** carries `X-Webhook-Id` (event), `X-Webhook-Event`, `X-Webhook-Delivery`, `X-Webhook-Attempt`, `X-Webhook-Subscription`, `X-Webhook-Timestamp` and `X-Webhook-Signature` (`t=<unix>,v2=HMAC-SHA256(secret, "<t>.POST\n<path?query>\n<body>")`, bound to the receiver's path; two `v2` values during a secret rotation). Only `2xx` is success; redirects are not followed.
 - **Operator tools**: test event, replay of a time window, redelivery of one delivery, cancel, secret rotation with a dual-signed grace period.
 - **Outbound safety**: `https://` only unless `TARGET_ALLOW_HTTP`; host allowlist; private and loopback addresses blocked unless `TARGET_ALLOW_PRIVATE` (which requires the allowlist); the resolved address is pinned; response capture bounded to 1 KiB.
 
@@ -96,7 +96,7 @@ Errors are JSON: `{ "error": { "code", "message", "details?" } }`.
 | GET | `/v1/stats` | read | Subscriptions by status, events, deliveries by status (all time, 24 h), backlog, top failures, worker. |
 | GET | `/metrics` | read | Prometheus text. |
 
-Error codes: `SUBSCRIPTION_NOT_FOUND`, `SUBSCRIPTION_EXISTS`, `EVENT_NOT_FOUND`, `DELIVERY_NOT_FOUND`, `DELIVERY_NOT_CANCELLABLE`, `INVALID_URL`, `INVALID_PATTERN`, `INVALID_HEADER`, `INVALID_EVENT_TYPE`, `INVALID_RANGE`, `INVALID_IDEMPOTENCY_KEY`, `EVENT_TOO_LARGE`, `VALIDATION_FAILED`, `INVALID_JSON`, `UNAUTHORIZED`, `FORBIDDEN`, `RATE_LIMITED`.
+Error codes: `VALIDATION_FAILED`, `INVALID_URL`, `INVALID_PATTERN`, `INVALID_HEADER`, `INVALID_EVENT_TYPE`, `INVALID_RANGE`, `INVALID_IDEMPOTENCY_KEY` (400); `UNAUTHORIZED` (401); `FORBIDDEN` (403); `SUBSCRIPTION_NOT_FOUND`, `EVENT_NOT_FOUND`, `DELIVERY_NOT_FOUND`, `NOT_FOUND` (404); `SUBSCRIPTION_EXISTS`, `DELIVERY_NOT_CANCELLABLE`, `IDEMPOTENCY_MISMATCH`, `IDEMPOTENCY_IN_PROGRESS` (409); `EVENT_TOO_LARGE` (413); `RATE_LIMITED` (429). Full contract: [openapi.yaml](openapi.yaml).
 
 ### Publish from a backend
 
@@ -120,10 +120,14 @@ Scenario walkthroughs for every feature live in [examples/](examples/README.md),
 
 All settings come from environment variables and are validated at startup. See [.env.example](.env.example). Required: `WEBHOOK_API_KEYS`, `SECRETS_KEY`.
 
+## Breaking changes
+
+- **1.34: signatures bind method and path.** `X-Webhook-Signature` tags are now `v2 = HMAC-SHA256(secret, "<t>.POST\n<path?query>\n<body>")` instead of `v1` over the body alone, so a signature captured on one receiver path cannot be replayed against another within the 300 s window. Receivers must include `POST` and the request path with its query string when verifying, see [examples/receiving.md](examples/receiving.md); a receiver still checking `v1` rejects every delivery until it is updated. Subscription secrets and the rotation grace are unchanged (two `v2` values during a rotation).
+
 ## Security notes
 
 - **At-least-once delivery, not exactly-once.** If the receiver returns `2xx` but this process dies before the delivery's local `succeeded` state commits, the same delivery is retried and the receiver gets the same request again — do not assume the receiver sees each delivery only once. `X-Webhook-Delivery` is the delivery row's own id and stays identical across every retry attempt of that delivery (only `X-Webhook-Attempt` changes); a receiver can use it as an idempotency/deduplication key. A replay (`POST /v1/subscriptions/:id/replay`) or a redeliver (`POST /v1/deliveries/:id/redeliver`) is a deliberate resend, not a retry: it creates a brand-new delivery with its own new `X-Webhook-Delivery`, carrying the same `X-Webhook-Id` (event id) as the original — a receiver that also wants to ignore intentional replays needs to dedupe on `X-Webhook-Id` instead, separately from retry-deduping on `X-Webhook-Delivery`.
-- API keys compared in constant time; per-key rate limit; `publish` keys can only inject events; roles checked before body validation.
+- API keys compared in constant time; per-key rate limit; roles are the platform scheme `read` | `write` | `readwrite` | `admin` plus `publish` (keys that can only inject events; write-capable keys publish too), checked before body validation, so a key without the role gets `403 FORBIDDEN` first.
 - Subscriber secrets are generated here (`whsec_` + 256 random bits), returned once, sealed with AES-256-GCM under `SECRETS_KEY` and never logged or listed. Rotation keeps the old secret signing for a bounded grace.
 - Subscription headers may not set `Authorization`; provenance is the signature. `X-Webhook-*` names are reserved.
 - SSRF guard on every delivery: scheme, host allowlist, credentials in URL, private/special address ranges (IPv4 and IPv6 including mapped and NAT64 forms), pinned address, no redirects, bounded response capture.

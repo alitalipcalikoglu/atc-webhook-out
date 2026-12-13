@@ -4,13 +4,14 @@ import { WebhookError } from '../domain/errors.js';
 /** @typedef {import('../types.js').ApiKey} ApiKey */
 
 /**
- * Bearer API-key authentication with read/write/publish roles. Thin wrapper over service-core's
- * `ApiKeyAuth`: `GRANTS` (write also satisfies publish) is this service's own authorization
- * policy, passed to core's `require()` as data — core does not know what "publish" means.
+ * Bearer API-key authentication with the platform roles (`read|write|readwrite|admin`) plus this
+ * service's `publish`. Thin wrapper over service-core's `ApiKeyAuth`: `GRANTS` extends core's
+ * lattice with `publish` (which write-capable keys also satisfy) — core does not know what
+ * "publish" means, so the table is passed to `require()` as data.
  */
 export class ApiKeyAuth {
-  /** Which roles satisfy each need. `publish` keys may only post events; write keys can do that too. */
-  static GRANTS = /** @type {Record<'read'|'write'|'publish', readonly string[]>} */ ({ read: ['read', 'readwrite'], write: ['write', 'readwrite'], publish: ['publish', 'write', 'readwrite'] });
+  /** Which roles satisfy each need. `publish` keys may only post events; write, readwrite and admin keys can do that too. */
+  static GRANTS = /** @type {Record<string, readonly string[]>} */ ({ ...CoreApiKeyAuth.GRANTS, publish: ['publish', 'write', 'readwrite', 'admin'] });
 
   /** @param {ApiKey[]} apiKeys */
   constructor(apiKeys) {
@@ -23,7 +24,8 @@ export class ApiKeyAuth {
   }
 
   /**
-   * Route-level guard on role.
+   * Route-level guard on role, registered as `preValidation` so a key without the role gets 403 before
+   * the body is validated.
    * @param {'read'|'write'|'publish'} need
    */
   static require(need) {

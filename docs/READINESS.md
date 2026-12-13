@@ -33,7 +33,7 @@ Engine: SQLite via `node:sqlite`'s `DatabaseSync` (`src/db.js`), one file at `DB
 with `PRAGMA journal_mode = WAL`, `synchronous = NORMAL`, `busy_timeout = 5000`, `foreign_keys =
 ON`.
 
-Schema (one migration today, see below):
+Schema (4 migrations, see below):
 - `subscriptions` — id/name/url/event patterns/custom headers, `secret_enc`/`prev_secret_enc`/
   `prev_until` for the signing-secret rotation grace, `status` (`active`/`paused`/`disabled`),
   failure counter and last-outcome fields; indexed on `status`.
@@ -53,11 +53,11 @@ Schema (one migration today, see below):
 
 Migration mechanism: `Database.MIGRATIONS` is an ordered array of SQL strings; `#migrate()` reads
 `PRAGMA user_version`, and runs every migration whose index is `>= current` inside its own
-`BEGIN`/`COMMIT` (rolled back on error), then sets `user_version` to that index + 1. Today the
-array has exactly one entry (the full initial schema above). Fresh install: `user_version` starts
-at 0, that one migration runs, all three tables and their indexes are created, `user_version`
-becomes 1. Upgrade (an existing database, `user_version` already 1): the loop finds nothing with a
-higher index and is a no-op — there is no schema change to apply yet. A future schema change would
+`BEGIN`/`COMMIT` (rolled back on error), then sets `user_version` to that index + 1. The array has
+4 entries: the full initial schema above, the Stage 6 lease ownership columns (`owner_token`,
+`lease_until`) and the `worker_heartbeat` table, the Stage 10 `ordered` flag on subscriptions, and
+the public delivery ids (`public_id`). Fresh install: `user_version` starts at 0 and all four run. Upgrade: only the entries
+above the stored `user_version` run, after snapshotting a database with data. A future schema change would
 be added as a new array entry and would run automatically, once, the next time the process starts.
 
 ## Health endpoint
@@ -70,7 +70,7 @@ pure static JSON. Route-level `logLevel: 'warn'` keeps routine polling out of th
 `WebhookApi.READY_CACHE_MS = 10_000` ms: a call within that window returns the cached outcome
 without touching SQLite again; a call after it re-pings and refreshes the cache. On success it
 returns `200 {"status":"ok","worker":"running"|"stopped"}`; on a failed ping it returns `503
-{"status":"unavailable","error"}` and logs a warning. It never mutates business state, never
+{"status":"unavailable","error":"a dependency is not ready"}` and logs the cause (never returned: the route needs no credentials). It never mutates business state, never
 discards in-flight work, and its only side effect is updating the in-memory cache timestamp — safe
 to poll at any frequency.
 

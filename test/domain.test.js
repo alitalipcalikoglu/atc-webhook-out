@@ -37,15 +37,18 @@ test('SecretBox: seals and opens, rejects tampering; Signer: two secrets during 
   assert.throws(() => new SecretBox(Buffer.from(SECRETS_KEY, 'hex')).open('v0.x.y.z'), /unknown format/);
   assert.throws(() => new SecretBox(Buffer.alloc(16)), /32-byte/);
 
-  const header = Signer.sign('{"a":1}', 1_758_000_000, ['new-secret', 'old-secret']);
-  assert.match(header, /^t=1758000000,v1=[0-9a-f]{64},v1=[0-9a-f]{64}$/);
+  const scope = { method: 'POST', path: '/hooks/orders?tenant=1' };
+  const header = Signer.sign('{"a":1}', 1_758_000_000, ['new-secret', 'old-secret'], scope);
+  assert.match(header, /^t=1758000000,v2=[0-9a-f]{64},v2=[0-9a-f]{64}$/);
   const now = 1_758_000_100_000;
-  assert.ok(Signer.verify('new-secret', '{"a":1}', header, { now }));
-  assert.ok(Signer.verify('old-secret', '{"a":1}', header, { now }), 'receiver still on the old secret');
-  assert.ok(!Signer.verify('other', '{"a":1}', header, { now }));
-  assert.ok(!Signer.verify('new-secret', '{"a":2}', header, { now }), 'body mismatch');
-  assert.ok(!Signer.verify('new-secret', '{"a":1}', header, { now: 1_758_001_000_000 }), 'too old');
-  assert.ok(!Signer.verify('new-secret', '{"a":1}', 'garbage', { now }));
+  assert.ok(Signer.verify('new-secret', '{"a":1}', header, { now, scope }));
+  assert.ok(Signer.verify('old-secret', '{"a":1}', header, { now, scope }), 'receiver still on the old secret');
+  assert.ok(!Signer.verify('other', '{"a":1}', header, { now, scope }));
+  assert.ok(!Signer.verify('new-secret', '{"a":2}', header, { now, scope }), 'body mismatch');
+  assert.ok(!Signer.verify('new-secret', '{"a":1}', header, { now, scope: { method: 'POST', path: '/hooks/refunds' } }), 'a captured signature does not transfer to another path');
+  assert.ok(!Signer.verify('new-secret', '{"a":1}', header, { now: 1_758_001_000_000, scope }), 'too old');
+  assert.ok(!Signer.verify('new-secret', '{"a":1}', 'garbage', { now, scope }));
+  assert.equal(Signer.pathOf('https://hooks.example/a?b=1#x'), '/a?b=1');
 });
 
 test('SubscriptionService: create, validation, update, pause/resume, rotate, delete', () => {

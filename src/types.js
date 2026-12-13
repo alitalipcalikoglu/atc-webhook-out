@@ -2,7 +2,7 @@
  * Shared JSDoc typedefs for the webhook-out service. No runtime exports.
  */
 
-/** @typedef {'read'|'write'|'readwrite'|'publish'} KeyRole */
+/** @typedef {'read'|'write'|'readwrite'|'admin'|'publish'} KeyRole */
 
 /**
  * @typedef {object} ApiKey

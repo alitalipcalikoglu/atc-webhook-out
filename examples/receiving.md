@@ -14,7 +14,7 @@ X-Webhook-Delivery: 8412
 X-Webhook-Attempt: 1
 X-Webhook-Subscription: sub_9f2c…
 X-Webhook-Timestamp: 2026-09-17T10:00:01.300Z
-X-Webhook-Signature: t=1758103201,v1=9f2c…
+X-Webhook-Signature: t=1758103201,v2=9f2c…
 ```
 
 ```json
@@ -23,18 +23,18 @@ X-Webhook-Signature: t=1758103201,v1=9f2c…
 
 ## Verify the signature
 
-`v1 = HMAC-SHA256(secret, "<t>.<raw body>")`. During a rotation the header carries two `v1` values; accept if any matches. Reject stale timestamps.
+`v2 = HMAC-SHA256(secret, "<t>.POST\n<path?query>\n<raw body>")`: the method (always `POST`), the request path with its query string (no scheme or host, so a proxy that rewrites hosts does not break it) and the raw body, joined by newlines. During a rotation the header carries two `v2` values; accept if any matches. Reject stale timestamps. (Before 1.34 the tag was `v1` over `"<t>.<raw body>"` alone; a `v1` verifier rejects every delivery now, see "Breaking changes" in the README.)
 
 ```js
 import { createHmac, timingSafeEqual } from 'node:crypto';
 
-export function verifyWebhook(secret, rawBody, header, toleranceSec = 300) {
+export function verifyWebhook(secret, method, pathWithQuery, rawBody, header, toleranceSec = 300) {
   const parts = String(header ?? '').split(',');
   const t = Number(parts[0]?.startsWith('t=') ? parts[0].slice(2) : NaN);
   if (!Number.isInteger(t) || Math.abs(Date.now() / 1000 - t) > toleranceSec) return false;
-  const expected = createHmac('sha256', secret).update(`${t}.${rawBody}`).digest();
+  const expected = createHmac('sha256', secret).update(`${t}.${method.toUpperCase()}\n${pathWithQuery}\n${rawBody}`).digest();
   return parts.slice(1).some((p) => {
-    if (!/^v1=[0-9a-f]{64}$/.test(p)) return false;
+    if (!/^v2=[0-9a-f]{64}$/.test(p)) return false;
     const given = Buffer.from(p.slice(3), 'hex');
     return given.length === expected.length && timingSafeEqual(given, expected);
   });
@@ -46,7 +46,7 @@ Use the raw request bytes, not a re-serialised object. Fastify receiver:
 ```js
 app.addContentTypeParser('application/json', { parseAs: 'string' }, (req, body, done) => { req.rawBody = body; done(null, JSON.parse(body)); });
 app.post('/hooks/orders', async (req, reply) => {
-  if (!verifyWebhook(process.env.WEBHOOK_SECRET, req.rawBody, req.headers['x-webhook-signature'])) return reply.code(401).send();
+  if (!verifyWebhook(process.env.WEBHOOK_SECRET, req.method, req.url, req.rawBody, req.headers['x-webhook-signature'])) return reply.code(401).send();
   if (await seen(req.headers['x-webhook-id'])) return reply.code(200).send();   // duplicate
   await handle(req.body);                                                       // fast, or enqueue
   await markSeen(req.headers['x-webhook-id']);

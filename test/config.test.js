@@ -19,7 +19,7 @@ test('Config: rejects bad input', () => {
   const bad = (/** @type {Record<string,string>} */ o, /** @type {RegExp} */ re) => assert.throws(() => Config.fromEnv(testEnv(o)), (e) => e instanceof ConfigError && re.test(e.message));
   bad({ WEBHOOK_API_KEYS: '' }, /WEBHOOK_API_KEYS is required/);
   bad({ WEBHOOK_API_KEYS: 'a:short' }, /at least 32/);
-  bad({ WEBHOOK_API_KEYS: `a:${'a'.repeat(40)}:owner` }, /read, write, readwrite or publish/);
+  bad({ WEBHOOK_API_KEYS: `a:${'a'.repeat(40)}:owner` }, /must be one of/);
   bad({ SECRETS_KEY: 'abc' }, /64 hex characters/);
   bad({ RETRY_SCHEDULE_SEC: '10,5' }, /must not decrease/);
   bad({ RETRY_SCHEDULE_SEC: '0' }, />= 1/);

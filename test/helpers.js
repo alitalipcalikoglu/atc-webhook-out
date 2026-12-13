@@ -23,6 +23,8 @@ export const SECRETS_KEY = 'ab'.repeat(32);
 export function testEnv(overrides = {}) {
   return {
     PORT: '0',
+    ALLOW_EPHEMERAL_PORT: 'true',
+    ALLOW_INSECURE_URLS: 'true',
     WEBHOOK_API_KEYS: `console:${RW_KEY},dashboard:${READ_KEY}:read,ops:${WRITE_KEY}:write,shop-backend:${PUBLISH_KEY}:publish`,
     SECRETS_KEY,
     TARGET_ALLOW_HTTP: 'true',

@@ -54,7 +54,7 @@ export class HttpCaller {
       'x-webhook-attempt': String(attempt),
       'x-webhook-subscription': subscription,
       'x-webhook-timestamp': new Date(now).toISOString(),
-      [Signer.HEADER]: Signer.sign(body, Math.floor(now / 1000), secrets),
+      [Signer.HEADER]: Signer.sign(body, Math.floor(now / 1000), secrets, { method: 'POST', path: Signer.pathOf(vetted.url) }),
     };
     return CoreHttpCaller.send(vetted, 'POST', headers, body, this.timeoutMs, 'receiver');
   }
