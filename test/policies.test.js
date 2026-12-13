@@ -290,3 +290,31 @@ test('Worker: a subscription timeoutMs applies per attempt; the OAuth token requ
   assert.deepEqual([q.status, p.status], ['retrying', 'succeeded']);
   assert.match(String(JSON.parse(q.attempts)[0].error), /timed out/);
 });
+
+test('Security: a url on another origin drops the stored credential unless auth comes with it; same-origin changes keep it', async (t) => {
+  const srv = await idp();
+  t.after(srv.close);
+  const other = await receiver(() => ({ status: 200 }));
+  t.after(other.close);
+  const { app, worker } = await buildApp();
+  t.after(() => app.close());
+  const sub = json(await app.inject({ method: 'POST', url: '/v1/subscriptions', headers: bearer(RW_KEY), payload: { name: 's', url: `${srv.url}/bearer`, events: ['*'], auth: { type: 'bearer', token: 'static-token' } } })).subscription;
+  // Same origin, new path: credential kept.
+  let res = await app.inject({ method: 'PATCH', url: `/v1/subscriptions/${sub.id}`, headers: bearer(RW_KEY), payload: { url: `${srv.url}/bearer2` } });
+  assert.deepEqual([json(res).authDropped, json(res).subscription.auth], [false, { type: 'bearer', secret: 'set' }]);
+  // Another origin (the attacker's host) without auth: credential gone, the next delivery is unauthenticated.
+  res = await app.inject({ method: 'PATCH', url: `/v1/subscriptions/${sub.id}`, headers: bearer(RW_KEY), payload: { url: `${other.url}/steal` } });
+  assert.deepEqual([res.statusCode, json(res).authDropped, json(res).subscription.auth], [200, true, null]);
+  await app.inject({ method: 'POST', url: '/v1/events', headers: bearer(PUBLISH_KEY), payload: { type: 'x', data: {} } });
+  await worker.tick();
+  assert.equal(other.received.length, 1);
+  assert.equal(other.received[0].headers.authorization, undefined, 'no Authorization header reaches the new host');
+  assert.ok(other.received[0].headers['x-webhook-signature'], 'the signature still does');
+  // url + auth in one request: the new credential is stored for the new origin.
+  res = await app.inject({ method: 'PATCH', url: `/v1/subscriptions/${sub.id}`, headers: bearer(RW_KEY), payload: { url: `${srv.url}/bearer`, auth: { type: 'basic', username: 'u', password: 'p' } } });
+  assert.deepEqual([json(res).authDropped, json(res).subscription.auth], [false, { type: 'basic', username: 'u', secret: 'set' }]);
+  // No credential stored: a move is not a drop.
+  await app.inject({ method: 'PATCH', url: `/v1/subscriptions/${sub.id}`, headers: bearer(RW_KEY), payload: { auth: null } });
+  res = await app.inject({ method: 'PATCH', url: `/v1/subscriptions/${sub.id}`, headers: bearer(RW_KEY), payload: { url: `${other.url}/plain` } });
+  assert.equal(json(res).authDropped, false);
+});

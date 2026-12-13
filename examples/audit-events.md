@@ -42,4 +42,4 @@ One event per completed write request, `outcome: "success"` for 2xx, `outcome: "
 }
 ```
 
-`meta` carries the request patch or a summary (counts) where useful; secrets never appear in it. For `atc-webhook-out.subscription.update` custom `headers` are reduced to their names (header values can hold credentials and are not forwarded) and a receiver `auth` to its `type` alone; `create` records only the target id. Query the audit service by `source=atc-webhook-out`, `actionPrefix=atc-webhook-out.` or by target to reconstruct what happened to an entity.
+`meta` carries the request patch or a summary (counts) where useful; secrets never appear in it. For `atc-webhook-out.subscription.update` custom `headers` are reduced to their names (header values can hold credentials and are not forwarded) and a receiver `auth` to its `type` alone; `authDropped: true` marks a patch that moved `url` to another origin and cleared the stored credential; `create` records only the target id. Query the audit service by `source=atc-webhook-out`, `actionPrefix=atc-webhook-out.` or by target to reconstruct what happened to an entity.

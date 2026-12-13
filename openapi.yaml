@@ -387,12 +387,16 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [subscription]
+                required: [subscription, authDropped]
                 properties:
                   subscription: { $ref: '#/components/schemas/Subscription' }
+                  authDropped:
+                    type: boolean
+                    description: "True when this patch moved `url` to another origin without sending `auth`: the stored receiver credential was cleared (`auth` is now null) and the change is in the audit meta. Send `auth` again, together with the new `url` or afterwards."
         '400':
           description: |
-            One of: `VALIDATION_FAILED`, `INVALID_URL`, `INVALID_PATTERN`, `INVALID_HEADER` — same
+            One of: `VALIDATION_FAILED`, `INVALID_URL`, `INVALID_PATTERN`, `INVALID_HEADER`,
+            `INVALID_RETRY`, `INVALID_TIMEOUT`, `INVALID_FILTER`, `INVALID_RATE`, `INVALID_AUTH` — same
             meanings as on create.
           content:
             application/json:
@@ -1358,7 +1362,7 @@ components:
           maximum: 10000
           description: Deliveries per second to this receiver (token bucket in each worker process); 0 = unlimited.
         auth:
-          description: Replaces the whole credential; `null` clears it. Omit to keep the current one. Never patched field by field.
+          description: "Replaces the whole credential (with its secret); `null` clears it. Omit to keep the current one, except that a `url` on another origin (scheme, host or port) without `auth` drops the stored credential (`authDropped: true` in the response), so an edited subscription cannot carry a credential to a host it was not given for. Never patched field by field."
           $ref: '#/components/schemas/AuthInput'
 
     RetryPolicy:

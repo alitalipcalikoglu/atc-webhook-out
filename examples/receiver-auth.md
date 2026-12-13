@@ -55,7 +55,35 @@ Sent verbatim as `Authorization: Bearer …` / `Authorization: Basic base64(user
 
 The secret itself is write-only: it is sealed with `SECRETS_KEY` (AES-256-GCM, like signing secrets),
 never returned, never logged, and reduced to `{ "type": "…" }` in audit meta. `auth` is replaced as a
-whole (`PATCH { "auth": { … } }`), cleared with `"auth": null`, and untouched when omitted.
+whole (`PATCH { "auth": { … } }`), cleared with `"auth": null`, and untouched when omitted, with one
+exception below.
+
+## Changing the receiver URL
+
+The credential belongs to the receiver it was given for. Moving `url` to another origin (scheme,
+host or port) without sending `auth` in the same request drops it:
+
+```bash
+wcurl -X PATCH $WH/v1/subscriptions/sub_9f2c… -d '{ "url": "https://new-gateway.partner.example/hooks" }'
+```
+
+```json
+{ "subscription": { "…": "…", "auth": null }, "authDropped": true }
+```
+
+The next delivery carries the signature only; the audit event for the patch records
+`authDropped: true`. A path or query change on the same origin keeps the credential
+(`authDropped: false`). To move and keep authenticating, send both in one request:
+
+```bash
+wcurl -X PATCH $WH/v1/subscriptions/sub_9f2c… -d '{
+  "url": "https://new-gateway.partner.example/hooks",
+  "auth": { "type": "bearer", "token": "eyJhbGci…" }
+}'
+```
+
+This is what stops a key that may edit subscriptions from pointing one at a host of its own and
+collecting the stored token or password.
 
 ## Pitfalls
 
