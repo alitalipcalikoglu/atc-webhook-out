@@ -15,6 +15,20 @@ export class Schemas {
   static deliveryStatus = { type: 'string', enum: ['pending', 'running', 'retrying', 'succeeded', 'failed', 'cancelled'] };
   static limit = { type: 'string', pattern: '^([1-9]|[1-9][0-9]|1[0-9][0-9]|200)$' };
   static iso = { type: 'string', minLength: 20, maxLength: 40 };
+  static retry = { type: ['object', 'null'], additionalProperties: false, required: ['maxAttempts'], properties: { maxAttempts: { type: 'integer', minimum: 1, maximum: 50 }, backoffBaseSec: { type: 'integer', minimum: 1, maximum: 604_800 }, backoffCapSec: { type: 'integer', minimum: 1, maximum: 604_800 } } };
+  static timeoutMs = { type: ['integer', 'null'], minimum: 1000, maximum: 120_000 };
+  static filter = { type: 'array', maxItems: 20, items: { type: 'object', additionalProperties: false, required: ['path', 'op'], properties: { path: { type: 'string', minLength: 1, maxLength: 200 }, op: { type: 'string', enum: ['eq', 'neq', 'in', 'exists'] }, value: {} } } };
+  static maxPerSecond = { type: 'integer', minimum: 0, maximum: 10_000 };
+  static auth = {
+    type: ['object', 'null'], additionalProperties: false, required: ['type'],
+    properties: {
+      type: { type: 'string', enum: ['oauth2', 'bearer', 'basic'] },
+      tokenUrl: { type: 'string', minLength: 8, maxLength: 2048 }, clientId: { type: 'string', minLength: 1, maxLength: 200 }, clientSecret: { type: 'string', minLength: 1, maxLength: 1000 }, scope: { type: 'string', maxLength: 500 },
+      token: { type: 'string', minLength: 1, maxLength: 4096 },
+      username: { type: 'string', minLength: 1, maxLength: 200 }, password: { type: 'string', maxLength: 1000 },
+    },
+  };
+  static policies = { retry: Schemas.retry, timeoutMs: Schemas.timeoutMs, filter: Schemas.filter, maxPerSecond: Schemas.maxPerSecond, auth: Schemas.auth };
 
   /**
    * @param {string[]} required
@@ -24,9 +38,10 @@ export class Schemas {
     return { type: 'object', additionalProperties: false, required, properties };
   }
 
-  static createSubscription = Schemas.body(['name', 'url', 'events'], { name: Schemas.name, url: Schemas.url, events: Schemas.events, description: Schemas.description, headers: Schemas.headers, enabled: { type: 'boolean' }, ordered: { type: 'boolean' } });
-  static patchSubscription = { type: 'object', additionalProperties: false, minProperties: 1, properties: { name: Schemas.name, url: Schemas.url, events: Schemas.events, description: Schemas.description, headers: Schemas.headers, enabled: { type: 'boolean' }, ordered: { type: 'boolean' } } };
+  static createSubscription = Schemas.body(['name', 'url', 'events'], { name: Schemas.name, url: Schemas.url, events: Schemas.events, description: Schemas.description, headers: Schemas.headers, enabled: { type: 'boolean' }, ordered: { type: 'boolean' }, ...Schemas.policies });
+  static patchSubscription = { type: 'object', additionalProperties: false, minProperties: 1, properties: { name: Schemas.name, url: Schemas.url, events: Schemas.events, description: Schemas.description, headers: Schemas.headers, enabled: { type: 'boolean' }, ordered: { type: 'boolean' }, ...Schemas.policies } };
   static replay = Schemas.body(['from'], { from: Schemas.iso, to: Schemas.iso });
+  static redeliver = Schemas.body(['since'], { since: Schemas.iso, until: Schemas.iso, types: { type: 'array', minItems: 1, maxItems: 50, items: Schemas.eventType }, limit: { type: 'integer', minimum: 1, maximum: 1000 }, cursor: { type: 'integer', minimum: 0 } });
   static publish = Schemas.body(['type'], { type: Schemas.eventType, data: {} });
 
   static subParams = { type: 'object', properties: { id: Schemas.subId }, required: ['id'] };

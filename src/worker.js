@@ -29,12 +29,14 @@ export class Worker {
    * @param {import('./store/event-store.js').EventStore} deps.eventStore
    * @param {import('./store/heartbeat-store.js').HeartbeatStore} deps.presence
    * @param {import('./net/http-caller.js').HttpCaller} deps.caller
+   * @param {import('./net/auth-provider.js').AuthProvider} deps.auth
    * @param {MinimalLogger} deps.log
    * @param {{ concurrency: number, pollMs: number, retentionDays: number, disableAfterFailures: number, leaseMs: number, heartbeatMs: number, drainMs: number, subscriptionConcurrencyMax: number }} deps.options
    * @param {() => number} [deps.now]
    */
-  constructor({ events, subscriptionService, subscriptions, deliveries, eventStore, presence, caller, log, options, now = Date.now }) {
+  constructor({ events, subscriptionService, subscriptions, deliveries, eventStore, presence, caller, auth, log, options, now = Date.now }) {
     this.events = events;
+    this.auth = auth;
     this.subscriptionService = subscriptionService;
     this.subscriptions = subscriptions;
     this.deliveries = deliveries;
@@ -53,7 +55,37 @@ export class Worker {
     /** @type {Set<Promise<void>>} */
     this.inFlight = new Set();
     this.lastMaintenance = 0;
-    this.counters = { succeeded: 0, failed: 0, retried: 0, disabled: 0 };
+    this.counters = { succeeded: 0, failed: 0, retried: 0, disabled: 0, throttled: 0 };
+    /**
+     * Token buckets of the subscriptions with a `maxPerSecond`: `rate` tokens of capacity, refilled at
+     * `rate` per second, one token per claimed delivery. Per process: with several worker processes the
+     * receiver sees up to that many times the limit.
+     * @type {Map<string, { tokens: number, at: number }>}
+     */
+    this.buckets = new Map();
+  }
+
+  /**
+   * How many deliveries each rate-limited subscription may start this pass: the whole tokens in its
+   * bucket after refilling for the time since the last pass. Buckets of subscriptions that dropped
+   * their limit are forgotten.
+   * @param {number} now
+   * @returns {Record<string, number>}
+   */
+  allowances(now) {
+    const limited = this.subscriptions.rateLimited();
+    const live = new Set(limited.map((s) => s.id));
+    for (const id of this.buckets.keys()) if (!live.has(id)) this.buckets.delete(id);
+    /** @type {Record<string, number>} */
+    const out = {};
+    for (const { id, rate } of limited) {
+      const b = this.buckets.get(id) ?? { tokens: rate, at: now };
+      b.tokens = Math.min(rate, b.tokens + ((now - b.at) / 1000) * rate);
+      b.at = now;
+      this.buckets.set(id, b);
+      out[id] = Math.floor(b.tokens);
+    }
+    return out;
   }
 
   start() {
@@ -128,7 +160,18 @@ export class Worker {
     if (!this.claiming) return 0;
     const free = this.options.concurrency - this.inFlight.size;
     if (free <= 0) return 0;
-    const claimed = this.deliveries.claim(now, free, this.options.leaseMs, this.options.subscriptionConcurrencyMax);
+    const allowances = this.allowances(now);
+    const limited = Object.keys(allowances);
+    const dueLimited = limited.length ? this.deliveries.dueOf(now, limited) : 0;
+    const claimed = this.deliveries.claim(now, free, this.options.leaseMs, this.options.subscriptionConcurrencyMax, allowances);
+    let claimedLimited = 0;
+    for (const d of claimed) {
+      const bucket = this.buckets.get(d.subscription_id);
+      if (bucket) { bucket.tokens -= 1; claimedLimited++; }
+    }
+    // Due rows of rate-limited subscriptions this pass left queued: throttled (a row counts once per pass it waits).
+    const waiting = dueLimited - claimedLimited;
+    if (waiting > 0) { this.counters.throttled += waiting; this.log.debug({ subscriptions: limited.length, waiting }, 'deliveries held back by maxPerSecond'); }
     for (const d of claimed) {
       // A failure after the call (a busy database while recording the outcome) is logged here and
       // never escapes: an unhandled rejection would take the whole process down through Lifecycle.
@@ -178,7 +221,7 @@ export class Worker {
       } else {
         try {
           const body = JSON.stringify({ id: event.id, type: event.type, createdAt: new Date(event.created_at).toISOString(), data: JSON.parse(event.data) });
-          const result = await this.caller.call({ url: sub.url, headers: JSON.parse(sub.headers), secrets: this.subscriptionService.signingSecrets(sub), body, event: { id: event.id, type: event.type }, delivery: d.public_id, attempt: d.attempt, subscription: sub.id });
+          const result = await this.#deliver(sub, body, event, d);
           outcome = { startedAt, error: null, httpStatus: result.httpStatus, response: result.response, retryable: false };
         } catch (err) {
           const e = /** @type {{ message: string, httpStatus?: number|null, response?: string, retryable?: boolean }} */ (err);
@@ -186,7 +229,7 @@ export class Worker {
         }
       }
       const now = this.now();
-      const decision = this.#decide(d, outcome, now);
+      const decision = this.#decide(d, outcome, now, sub);
       const updated = this.deliveries.finish(d.id, ownerToken, decision);
       if (updated === null) {
         this.log.warn({ delivery: d.id, subscription: d.subscription_id }, 'lease lost before this attempt could be recorded; result discarded, another worker already reclaimed it');
@@ -199,17 +242,47 @@ export class Worker {
   }
 
   /**
+   * One attempt against the receiver: the subscription's own timeout, its credential on top of the
+   * signature, and for OAuth a single retry with a fresh token when the receiver answers 401 (the
+   * cached token expired early or was revoked). The token request shares the attempt's time budget.
+   * @param {import('./types.js').SubscriptionRow} sub
+   * @param {string} body
+   * @param {import('./types.js').EventRow} event
+   * @param {DeliveryRow} d
+   */
+  async #deliver(sub, body, event, d) {
+    const timeoutMs = sub.timeout_ms === null ? this.caller.timeoutMs : Number(sub.timeout_ms);
+    const auth = this.subscriptionService.authOf(sub);
+    const attempt = async () => {
+      const started = this.now();
+      const authorization = await this.auth.header(sub, auth, { timeoutMs });
+      // The token request took at most half the budget; the receiver gets what is left, never less than half.
+      const left = Math.max(Math.ceil(timeoutMs / 2), timeoutMs - (this.now() - started));
+      return this.caller.call({ url: sub.url, headers: JSON.parse(sub.headers), secrets: this.subscriptionService.signingSecrets(sub), body, event: { id: event.id, type: event.type }, delivery: d.public_id, attempt: d.attempt, subscription: sub.id, timeoutMs: left, authorization });
+    };
+    try {
+      return await attempt();
+    } catch (err) {
+      if (auth?.type !== 'oauth2' || /** @type {{ httpStatus?: number }} */ (err).httpStatus !== 401) throw err;
+      this.auth.invalidate(sub.id);
+      this.log.info({ delivery: d.public_id, subscription: sub.id }, 'receiver answered 401; refreshing the OAuth token once');
+      return attempt();
+    }
+  }
+
+  /**
    * Pure: an attempt's outcome reduced to the shape `DeliveryStore.finish` takes. No I/O.
    * @param {DeliveryRow} d
    * @param {{ startedAt: number, error: string|null, httpStatus: number|null, response: string|null, retryable: boolean }} o
    * @param {number} now
+   * @param {import('./types.js').SubscriptionRow} [sub] For the subscription's own retry policy; the server schedule without it.
    * @returns {FinishOutcome}
    */
-  #decide(d, o, now) {
+  #decide(d, o, now, sub) {
     const durationMs = Math.max(0, now - o.startedAt);
     /** @type {Attempt[]} */
     const attempts = [...JSON.parse(d.attempts), { n: d.attempt, startedAt: new Date(o.startedAt).toISOString(), durationMs, httpStatus: o.httpStatus, error: o.error }];
-    const delay = o.error !== null && o.retryable && d.attempt < d.max_attempts ? this.events.retryDelayMs(d.attempt) : null;
+    const delay = o.error !== null && o.retryable && d.attempt < d.max_attempts ? this.events.retryDelayMs(d.attempt, sub) : null;
     const status = o.error === null ? 'succeeded' : delay !== null ? 'retrying' : 'failed';
     return { status, finishedAt: status === 'retrying' ? null : now, durationMs, httpStatus: o.httpStatus, response: o.response, error: o.error, attempts, nextAttemptAt: delay === null ? null : now + delay };
   }
@@ -259,7 +332,7 @@ export class Worker {
    */
   #reclaim(error) {
     const now = this.now();
-    const recovered = this.deliveries.reclaimExpired(now, (d) => this.#decide(d, { startedAt: d.started_at ?? now, error, httpStatus: null, response: null, retryable: true }, now));
+    const recovered = this.deliveries.reclaimExpired(now, (d) => this.#decide(d, { startedAt: d.started_at ?? now, error, httpStatus: null, response: null, retryable: true }, now, this.subscriptions.get(d.subscription_id)));
     for (const d of recovered) this.#applyOutcome(d, /** @type {'retrying'|'failed'} */ (d.status), now);
     return recovered;
   }

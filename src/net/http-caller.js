@@ -28,10 +28,12 @@ export class HttpCaller {
   }
 
   /**
-   * @param {{ url: string, headers: Record<string, string>, secrets: string[], body: string, event: { id: string, type: string }, delivery: string, attempt: number, subscription: string }} call
+   * @param {{ url: string, headers: Record<string, string>, secrets: string[], body: string, event: { id: string, type: string }, delivery: string, attempt: number, subscription: string, timeoutMs?: number, authorization?: string }} call
+   *   `timeoutMs` overrides the server default for this call (a subscription's own); `authorization`
+   *   is the receiver credential the worker resolved (OAuth token, bearer, basic), set on top of the signature.
    * @returns {Promise<CallResult>} 2xx outcome; rejects with {@link CallError} otherwise.
    */
-  async call({ url, headers: custom, secrets, body, event, delivery, attempt, subscription }) {
+  async call({ url, headers: custom, secrets, body, event, delivery, attempt, subscription, timeoutMs = this.timeoutMs, authorization }) {
     /** @type {import('@atc-web/atc-service-core/http').VettedTarget} */
     let vetted;
     try {
@@ -55,8 +57,9 @@ export class HttpCaller {
       'x-webhook-subscription': subscription,
       'x-webhook-timestamp': new Date(now).toISOString(),
       [Signer.HEADER]: Signer.sign(body, Math.floor(now / 1000), secrets, { method: 'POST', path: Signer.pathOf(vetted.url) }),
+      ...(authorization === undefined ? {} : { authorization }),
     };
-    return CoreHttpCaller.send(vetted, 'POST', headers, body, this.timeoutMs, 'receiver');
+    return CoreHttpCaller.send(vetted, 'POST', headers, body, timeoutMs, 'receiver');
   }
 
   /** Whether a failed delivery with this status may succeed later. @param {number} status */

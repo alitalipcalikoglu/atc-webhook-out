@@ -92,5 +92,19 @@ export class Database extends CoreDatabase {
     UPDATE deliveries SET public_id = 'dlv_00000000' || lower(hex(randomblob(8))) WHERE public_id IS NULL;
     CREATE UNIQUE INDEX deliveries_public_id ON deliveries (public_id);
     `,
+    `
+    -- Per-subscription delivery policy. retry is a JSON {maxAttempts, backoffBaseSec, backoffCapSec}
+    -- or NULL for the server's RETRY_SCHEDULE_SEC; timeout_ms NULL means DELIVERY_TIMEOUT_MS; filter is
+    -- a JSON list of {path, op, value} rules an event's data must all match before a delivery is
+    -- queued; max_per_second 0 means unlimited; auth_enc is the sealed receiver credential
+    -- (oauth2 client credentials, bearer or basic) or NULL.
+    ALTER TABLE subscriptions ADD COLUMN retry TEXT;
+    ALTER TABLE subscriptions ADD COLUMN timeout_ms INTEGER;
+    ALTER TABLE subscriptions ADD COLUMN filter TEXT NOT NULL DEFAULT '[]';
+    ALTER TABLE subscriptions ADD COLUMN max_per_second INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE subscriptions ADD COLUMN auth_enc TEXT;
+    -- Bulk redelivery and the console look deliveries up by (subscription, event).
+    CREATE INDEX deliveries_subscription_event ON deliveries (subscription_id, event_id);
+    `,
   ];
 }

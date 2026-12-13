@@ -19,7 +19,7 @@ test('API: probes, auth and roles', async (t) => {
   assert.equal(typeof info.serviceCore, 'string');
   delete info.schemaVersion;
   delete info.serviceCore;
-  assert.deepEqual(info, { service: 'atc-webhook-out', version: pkgVersion, apiVersion: 'v1', capabilities: ['replay', 'rotate', 'test-delivery', 'redeliver'] });
+  assert.deepEqual(info, { service: 'atc-webhook-out', version: pkgVersion, apiVersion: 'v1', capabilities: ['replay', 'rotate', 'test-delivery', 'redeliver', 'bulk-redeliver', 'per-subscription-retry', 'payload-filter', 'rate-limit', 'receiver-auth'] });
   assert.equal((await app.inject({ url: '/v1/subscriptions' })).statusCode, 401);
   assert.equal((await app.inject({ url: '/v1/subscriptions', headers: bearer(WRITE_KEY) })).statusCode, 403, 'write-only key cannot list');
   assert.equal((await app.inject({ url: '/v1/subscriptions', headers: bearer(PUBLISH_KEY) })).statusCode, 403, 'publish key cannot list');
@@ -141,7 +141,7 @@ test('API: publish, fan-out, idempotency, events, deliveries, test, replay, rede
   assert.deepEqual(stats.subscriptions, { active: 2, paused: 0, disabled: 0 });
   assert.deepEqual(stats.events, { total: 2, last24h: 1 });
   assert.deepEqual([stats.deliveries.byStatus.succeeded, stats.deliveries.byStatus.cancelled, stats.deliveries.backlog.queued], [2, 1, 2]);
-  assert.deepEqual(stats.worker.sinceStart, { succeeded: 2, failed: 0, retried: 2, disabled: 0 }, 'the redelivered copy hit /fail once more');
+  assert.deepEqual(stats.worker.sinceStart, { succeeded: 2, failed: 0, retried: 2, disabled: 0, throttled: 0 }, 'the redelivered copy hit /fail once more');
   const metrics = await app.inject({ url: '/metrics', headers: bearer(READ_KEY) });
   assert.match(metrics.body, /webhook_subscriptions\{status="active"\} 2\n/);
   assert.match(metrics.body, /webhook_deliveries\{status="succeeded"\} 2\n/);

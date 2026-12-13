@@ -5,17 +5,18 @@ import { WebhookError } from '../domain/errors.js';
 
 /** Persistence for subscriptions. */
 export class SubscriptionStore {
-  static COLUMNS = 'id, name, description, url, events, headers, secret_enc, prev_secret_enc, prev_until, status, consecutive_failures, last_delivery_at, last_status, created_by, created_at, updated_at, ordered';
+  static COLUMNS = 'id, name, description, url, events, headers, secret_enc, prev_secret_enc, prev_until, status, consecutive_failures, last_delivery_at, last_status, created_by, created_at, updated_at, ordered, retry, timeout_ms, filter, max_per_second, auth_enc';
 
   /** @param {Database} db */
   constructor(db) {
     this.db = db;
     const C = SubscriptionStore.COLUMNS;
     this.stmt = {
-      insert: db.prepare(`INSERT INTO subscriptions (${C}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
+      insert: db.prepare(`INSERT INTO subscriptions (${C}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
       get: db.prepare(`SELECT ${C} FROM subscriptions WHERE id = ?`),
       byName: db.prepare(`SELECT ${C} FROM subscriptions WHERE name = ?`),
-      update: db.prepare(`UPDATE subscriptions SET name = ?, description = ?, url = ?, events = ?, headers = ?, secret_enc = ?, prev_secret_enc = ?, prev_until = ?, status = ?, consecutive_failures = ?, updated_at = ?, ordered = ? WHERE id = ?`),
+      update: db.prepare(`UPDATE subscriptions SET name = ?, description = ?, url = ?, events = ?, headers = ?, secret_enc = ?, prev_secret_enc = ?, prev_until = ?, status = ?, consecutive_failures = ?, updated_at = ?, ordered = ?, retry = ?, timeout_ms = ?, filter = ?, max_per_second = ?, auth_enc = ? WHERE id = ?`),
+      rateLimited: db.prepare(`SELECT id, max_per_second FROM subscriptions WHERE max_per_second > 0 AND status = 'active'`),
       delete: db.prepare(`DELETE FROM subscriptions WHERE id = ?`),
       active: db.prepare(`SELECT ${C} FROM subscriptions WHERE status = 'active'`),
       outcome: db.prepare(`UPDATE subscriptions SET last_delivery_at = ?, last_status = ?, consecutive_failures = ?, status = CASE WHEN ? = 1 AND status = 'active' THEN 'disabled' ELSE status END WHERE id = ?`),
@@ -27,7 +28,7 @@ export class SubscriptionStore {
 
   /** @param {SubscriptionRow} r */
   insert(r) {
-    this.stmt.insert.run(r.id, r.name, r.description, r.url, r.events, r.headers, r.secret_enc, r.prev_secret_enc, r.prev_until, r.status, r.consecutive_failures, r.last_delivery_at, r.last_status, r.created_by, r.created_at, r.updated_at, r.ordered);
+    this.stmt.insert.run(r.id, r.name, r.description, r.url, r.events, r.headers, r.secret_enc, r.prev_secret_enc, r.prev_until, r.status, r.consecutive_failures, r.last_delivery_at, r.last_status, r.created_by, r.created_at, r.updated_at, r.ordered, r.retry, r.timeout_ms, r.filter, r.max_per_second, r.auth_enc);
     return r;
   }
 
@@ -50,8 +51,13 @@ export class SubscriptionStore {
 
   /** @param {SubscriptionRow} r */
   update(r) {
-    this.stmt.update.run(r.name, r.description, r.url, r.events, r.headers, r.secret_enc, r.prev_secret_enc, r.prev_until, r.status, r.consecutive_failures, r.updated_at, r.ordered, r.id);
+    this.stmt.update.run(r.name, r.description, r.url, r.events, r.headers, r.secret_enc, r.prev_secret_enc, r.prev_until, r.status, r.consecutive_failures, r.updated_at, r.ordered, r.retry, r.timeout_ms, r.filter, r.max_per_second, r.auth_enc, r.id);
     return r;
+  }
+
+  /** Active subscriptions with a per-second delivery limit: `{ id, rate }`. */
+  rateLimited() {
+    return /** @type {{ id: string, max_per_second: number }[]} */ (this.stmt.rateLimited.all()).map((r) => ({ id: r.id, rate: Number(r.max_per_second) }));
   }
 
   /** @param {string} id */

@@ -55,6 +55,9 @@ export class DeliveryStore {
       // candidates in THIS call, ordered the same way the final result is — so claiming, say, 3 of
       // this subscription's due rows in one call correctly counts as 3 against the cap even before
       // any of their `start` UPDATEs have run yet.
+      // `allowances` is a JSON object {subscriptionId: n} for subscriptions with a per-second limit
+      // (`Worker#allowances`): at most n of their due rows are claimed this pass, 0 holds them all.
+      // Subscriptions absent from it are bounded only by the concurrency cap.
       due: db.prepare(`
         WITH running_counts AS (
           SELECT subscription_id, COUNT(*) AS n FROM deliveries WHERE status = 'running' GROUP BY subscription_id
@@ -65,14 +68,17 @@ export class DeliveryStore {
           JOIN subscriptions s ON s.id = d.subscription_id
           LEFT JOIN running_counts rc ON rc.subscription_id = d.subscription_id
           WHERE d.status IN ('pending', 'retrying') AND d.next_attempt_at <= ? AND s.status = 'active'
+        ), allowed AS (
+          SELECT key AS s_id, value AS n FROM json_each(?)
         )
         SELECT ${DeliveryStore.COLUMNS.split(', ').map((c) => `d.${c}`).join(', ')}
-        FROM deliveries d JOIN candidates c ON c.d_id = d.id
+        FROM deliveries d JOIN candidates c ON c.d_id = d.id LEFT JOIN allowed a ON a.s_id = c.s_id
         WHERE
-          (c.s_ordered = 1 AND NOT EXISTS (
+          (a.n IS NULL OR c.batch_rank <= a.n)
+          AND ((c.s_ordered = 1 AND NOT EXISTS (
             SELECT 1 FROM deliveries e WHERE e.subscription_id = c.s_id AND e.id < c.d_id AND e.status IN ('pending', 'running', 'retrying')
           ))
-          OR (c.s_ordered = 0 AND c.running_n + c.batch_rank <= ?)
+          OR (c.s_ordered = 0 AND c.running_n + c.batch_rank <= ?))
         ORDER BY d.next_attempt_at, d.id
         LIMIT ?
       `),
@@ -88,6 +94,8 @@ export class DeliveryStore {
       recentFailures: db.prepare(`SELECT subscription_id, COUNT(*) AS n FROM deliveries WHERE created_at >= ? AND status = 'failed' GROUP BY subscription_id ORDER BY n DESC, subscription_id LIMIT ?`),
       avgDuration: db.prepare(`SELECT AVG(duration_ms) AS avg FROM deliveries WHERE created_at >= ? AND status = 'succeeded'`),
       forEvent: db.prepare(`SELECT ${C} FROM deliveries WHERE event_id = ? ORDER BY id`),
+      statesFor: db.prepare(`SELECT status FROM deliveries WHERE subscription_id = ? AND event_id = ?`),
+      dueHeld: db.prepare(`SELECT COUNT(*) AS n FROM deliveries WHERE status IN ('pending', 'retrying') AND next_attempt_at <= ? AND subscription_id IN (SELECT value FROM json_each(?))`),
     };
     /** @type {Map<string, import('node:sqlite').StatementSync>} */
     this.cache = new Map();
@@ -123,10 +131,11 @@ export class DeliveryStore {
    * @param {number} limit
    * @param {number} leaseMs
    * @param {number} subscriptionConcurrencyMax
+   * @param {Record<string, number>} [allowances] Per-subscription claim ceilings for this pass (rate-limited subscriptions); see the `due` statement.
    */
-  claim(now, limit, leaseMs, subscriptionConcurrencyMax) {
+  claim(now, limit, leaseMs, subscriptionConcurrencyMax, allowances = {}) {
     return this.db.transaction(() => {
-      const rows = /** @type {DeliveryRow[]} */ (this.stmt.due.all(now, subscriptionConcurrencyMax, limit));
+      const rows = /** @type {DeliveryRow[]} */ (this.stmt.due.all(now, JSON.stringify(allowances), subscriptionConcurrencyMax, limit));
       return rows.map((r) => { this.stmt.start.run(now, randomUUID(), now + leaseMs, r.id); return /** @type {DeliveryRow} */ (this.get(r.id)); });
     });
   }
@@ -211,6 +220,16 @@ export class DeliveryStore {
       recentFailures: /** @type {{ subscription_id: string, n: number }[]} */ (this.stmt.recentFailures.all(since, topN)).map((r) => ({ subscriptionId: r.subscription_id, failed: Number(r.n) })),
       recentAvgDurationMs: avg.avg === null ? null : Math.round(Number(avg.avg)),
     };
+  }
+
+  /** Statuses of every delivery of one event to one subscription. @param {string} subscriptionId @param {string} eventId */
+  statesFor(subscriptionId, eventId) {
+    return /** @type {{ status: DeliveryStatus }[]} */ (this.stmt.statesFor.all(subscriptionId, eventId)).map((r) => r.status);
+  }
+
+  /** Due deliveries of the given subscriptions right now. @param {number} now @param {string[]} subscriptionIds */
+  dueOf(now, subscriptionIds) {
+    return Number(/** @type {{ n: number }} */ (this.stmt.dueHeld.get(now, JSON.stringify(subscriptionIds))).n);
   }
 
   /** Internal id of a public delivery id, or undefined. @param {string} publicId @returns {number|undefined} */

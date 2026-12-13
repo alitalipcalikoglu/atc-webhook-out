@@ -30,11 +30,15 @@ export class WebhookApi {
 
   /**
    * Audit meta for a subscription patch. Custom headers may hold credentials, so only their names
-   * are kept.
+   * are kept; a receiver credential is reduced to its kind.
    * @param {Record<string, any>} patch
    */
   static auditPatch(patch) {
-    return patch?.headers ? { ...patch, headers: Object.keys(patch.headers) } : patch;
+    if (!patch) return patch;
+    const out = { ...patch };
+    if (patch.headers) out.headers = Object.keys(patch.headers);
+    if (patch.auth) out.auth = { type: patch.auth.type };
+    return out;
   }
 
   /**
@@ -107,7 +111,7 @@ export class WebhookApi {
     registerInfo(app, {
       service: 'atc-webhook-out',
       version: this.version,
-      capabilities: ['replay', 'rotate', 'test-delivery', 'redeliver'],
+      capabilities: ['replay', 'rotate', 'test-delivery', 'redeliver', 'bulk-redeliver', 'per-subscription-retry', 'payload-filter', 'rate-limit', 'receiver-auth'],
       schemaVersion: this.db.schemaVersion,
     });
     await app.register((api) => this.#registerV1(api), { prefix: '/v1' });
@@ -143,27 +147,28 @@ export class WebhookApi {
       if (Number.isNaN(t)) throw new WebhookError('INVALID_RANGE', `${field} must be an ISO 8601 date-time`);
       return t;
     };
+    const subView = (/** @type {import('../types.js').SubscriptionRow} */ row) => Views.subscription(row, this.subs.authSummary(row));
 
     // ---- subscriptions
     api.post('/subscriptions', { config: { audit: AuditClient.route('atc-webhook-out.subscription.create', (_r, b) => ({ type: 'subscription', id: b.subscription.id })) }, ...write, schema: { body: Schemas.createSubscription } }, async (request, reply) => {
       const { row, secret } = this.subs.create(/** @type {any} */ (request.body), actor(request));
       reply.header('location', `/v1/subscriptions/${row.id}`);
-      return reply.code(201).send({ subscription: Views.subscription(row), secret });
+      return reply.code(201).send({ subscription: subView(row), secret });
     });
     api.get('/subscriptions', { ...read, schema: { querystring: Schemas.subscriptionsQuery } }, async (request) => {
       const q = query(request);
       const { items, nextCursor } = this.subs.list({ q: q.q, status: q.status, event: q.event }, { limit: q.limit ? Number(q.limit) : 50, cursor: q.cursor });
-      return { items: items.map(Views.subscription), nextCursor };
+      return { items: items.map(subView), nextCursor };
     });
-    api.get('/subscriptions/:id', { ...read, schema: { params: Schemas.subParams } }, async (request) => ({ subscription: Views.subscription(this.subs.get(pid(request))) }));
-    api.patch('/subscriptions/:id', { config: { audit: AuditClient.route('atc-webhook-out.subscription.update', (r) => ({ type: 'subscription', id: /** @type {any} */ (r.params).id }), (r) => ({ patch: WebhookApi.auditPatch(/** @type {any} */ (r.body)) })) }, ...write, schema: { params: Schemas.subParams, body: Schemas.patchSubscription } }, async (request) => ({ subscription: Views.subscription(this.subs.update(pid(request), /** @type {any} */ (request.body))) }));
+    api.get('/subscriptions/:id', { ...read, schema: { params: Schemas.subParams } }, async (request) => ({ subscription: subView(this.subs.get(pid(request))) }));
+    api.patch('/subscriptions/:id', { config: { audit: AuditClient.route('atc-webhook-out.subscription.update', (r) => ({ type: 'subscription', id: /** @type {any} */ (r.params).id }), (r) => ({ patch: WebhookApi.auditPatch(/** @type {any} */ (r.body)) })) }, ...write, schema: { params: Schemas.subParams, body: Schemas.patchSubscription } }, async (request) => ({ subscription: subView(this.subs.update(pid(request), /** @type {any} */ (request.body))) }));
     api.delete('/subscriptions/:id', { config: { audit: AuditClient.route('atc-webhook-out.subscription.delete', (r) => ({ type: 'subscription', id: /** @type {any} */ (r.params).id })) }, ...write, schema: { params: Schemas.subParams } }, async (request, reply) => {
       this.subs.remove(pid(request));
       return reply.code(204).send();
     });
     api.post('/subscriptions/:id/rotate', { config: { audit: AuditClient.route('atc-webhook-out.subscription.rotate', (r) => ({ type: 'subscription', id: /** @type {any} */ (r.params).id })) }, ...write, schema: { params: Schemas.subParams } }, async (request) => {
       const { row, secret, previousValidUntil } = this.subs.rotate(pid(request));
-      return { subscription: Views.subscription(row), secret, previousValidUntil };
+      return { subscription: subView(row), secret, previousValidUntil };
     });
     api.post('/subscriptions/:id/test', { config: { idempotent: true, audit: AuditClient.route('atc-webhook-out.subscription.test', (r) => ({ type: 'subscription', id: /** @type {any} */ (r.params).id })) }, ...write, schema: { params: Schemas.subParams } }, async (request, reply) => {
       const { event, delivery } = this.evs.test(pid(request), actor(request));
@@ -172,6 +177,11 @@ export class WebhookApi {
     api.post('/subscriptions/:id/replay', { config: { idempotent: true, audit: AuditClient.route('atc-webhook-out.subscription.replay', (r) => ({ type: 'subscription', id: /** @type {any} */ (r.params).id }), (r, b) => ({ ...(/** @type {object} */ (r.body ?? {})), queued: b?.queued })) }, ...write, schema: { params: Schemas.subParams, body: Schemas.replay } }, async (request, reply) => {
       const b = /** @type {{ from: string, to?: string }} */ (request.body);
       const out = this.evs.replay(pid(request), { from: /** @type {number} */ (parseIso(b.from, 'from')), to: parseIso(b.to, 'to') });
+      return reply.code(202).send(out);
+    });
+    api.post('/subscriptions/:id/redeliver', { config: { idempotent: true, audit: AuditClient.route('atc-webhook-out.subscription.redeliver', (r) => ({ type: 'subscription', id: /** @type {any} */ (r.params).id }), (r, b) => ({ ...(/** @type {object} */ (r.body ?? {})), queued: b?.queued, skipped: b?.skipped })) }, ...write, schema: { params: Schemas.subParams, body: Schemas.redeliver } }, async (request, reply) => {
+      const b = /** @type {{ since: string, until?: string, types?: string[], limit?: number, cursor?: number }} */ (request.body);
+      const out = this.evs.redeliverBulk(pid(request), { since: /** @type {number} */ (parseIso(b.since, 'since')), until: parseIso(b.until, 'until'), types: b.types, limit: b.limit, cursor: b.cursor });
       return reply.code(202).send(out);
     });
     api.get('/subscriptions/:id/deliveries', { ...read, schema: { params: Schemas.subParams, querystring: Schemas.deliveriesQuery } }, async (request) => {
@@ -242,7 +252,7 @@ export class WebhookApi {
       const d = this.deliveries.stats(Date.now() - WebhookApi.STATS_WINDOW_MS);
       // Process-local since-start counters: zero (not omitted) from an API-only process — honest,
       // since this process itself never finished a delivery, rather than a gap a scraper has to explain.
-      const c = this.worker?.counters ?? { succeeded: 0, failed: 0, retried: 0, disabled: 0 };
+      const c = this.worker?.counters ?? { succeeded: 0, failed: 0, retried: 0, disabled: 0, throttled: 0 };
       const inFlight = this.worker ? this.worker.inFlight.size : this.deliveries.runningCount();
       reply.type('text/plain; version=0.0.4; charset=utf-8');
       return [
@@ -267,6 +277,9 @@ export class WebhookApi {
         '# HELP webhook_subscriptions_disabled_total Subscriptions disabled for consecutive failures since process start.',
         '# TYPE webhook_subscriptions_disabled_total counter',
         `webhook_subscriptions_disabled_total ${c.disabled}`,
+        '# HELP webhook_out_throttled_total Due deliveries left queued by a pass because their subscription\'s maxPerSecond was spent (a delivery counts once per pass it waits), since process start.',
+        '# TYPE webhook_out_throttled_total counter',
+        `webhook_out_throttled_total ${c.throttled}`,
         '# HELP webhook_backlog Queued and retrying deliveries.',
         '# TYPE webhook_backlog gauge',
         `webhook_backlog ${d.backlog.queued}`,

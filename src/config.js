@@ -50,11 +50,18 @@ export class Config {
     this.rateLimitMax = v.rateLimitMax;
     this.leaseMs = v.leaseMs;
     this.heartbeatMs = v.heartbeatMs;
+    this.maxDeliveryTimeoutMs = v.maxDeliveryTimeoutMs;
+    this.maxRetryAttempts = v.maxRetryAttempts;
+    this.maxBackoffCapSec = v.maxBackoffCapSec;
     Object.freeze(this);
   }
 
-  /** The worst-case duration of one external call this process makes — what shutdown timers are sized against. */
-  get externalCallCeilingMs() { return this.deliveryTimeoutMs; }
+  /**
+   * The worst-case duration of one external call this process makes — what shutdown timers are
+   * sized against. A subscription may raise its own `timeoutMs` up to `MAX_DELIVERY_TIMEOUT_MS`; an
+   * OAuth token request runs inside the same budget (see `Worker#execute`), never on top of it.
+   */
+  get externalCallCeilingMs() { return this.maxDeliveryTimeoutMs; }
 
   /** Bound on `Worker#stop()`'s own wait for in-flight deliveries. */
   get drainMs() { return this.externalCallCeilingMs + Config.DRAIN_MARGIN_MS; }
@@ -83,6 +90,12 @@ export class Config {
     // Stage 6: lease ownership. heartbeatMs must stay well under leaseMs — see ratelimit/scheduler's
     // identical validation for the reasoning (a single missed heartbeat must not itself be enough
     // to lose the lease).
+    const deliveryTimeoutMs = r.integer('DELIVERY_TIMEOUT_MS', 15_000, { min: 1_000, max: 120_000 });
+    // The per-subscription ceiling defaults to the server timeout, so shutdown budgets only grow when an
+    // operator raises it on purpose; 120 000 stays the hard cap the ecosystem file is sized for.
+    const maxDeliveryTimeoutMs = r.integer('MAX_DELIVERY_TIMEOUT_MS', deliveryTimeoutMs, { min: 1_000, max: 120_000 });
+    if (maxDeliveryTimeoutMs < deliveryTimeoutMs) throw new ConfigError('MAX_DELIVERY_TIMEOUT_MS must be >= DELIVERY_TIMEOUT_MS');
+
     const leaseMs = r.integer('LEASE_MS', 30_000, { min: 2_000, max: 300_000 });
     const heartbeatMs = r.integer('HEARTBEAT_MS', 10_000, { min: 250 });
     if (heartbeatMs >= leaseMs) throw new ConfigError('HEARTBEAT_MS must be less than LEASE_MS');
@@ -104,7 +117,10 @@ export class Config {
       targetAllowPrivate: target.allowPrivate,
       targetAllowedHosts: target.allowedHosts,
       retryScheduleSec,
-      deliveryTimeoutMs: r.integer('DELIVERY_TIMEOUT_MS', 15_000, { min: 1_000, max: 120_000 }),
+      deliveryTimeoutMs,
+      maxDeliveryTimeoutMs,
+      maxRetryAttempts: r.integer('MAX_RETRY_ATTEMPTS', 20, { min: 1, max: 50 }),
+      maxBackoffCapSec: r.integer('MAX_BACKOFF_CAP_SEC', 86_400, { min: 1, max: 604_800 }),
       workerConcurrency: r.integer('WORKER_CONCURRENCY', 16, { min: 1, max: 128 }),
       // Stage 10: bounds how many of one unordered subscription's deliveries may run at once, so
       // one noisy/slow subscription can't consume the whole worker's concurrency. An ordered

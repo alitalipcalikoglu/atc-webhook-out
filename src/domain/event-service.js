@@ -1,6 +1,8 @@
 import { Ids } from '@atc-web/atc-service-core/ids';
 import { WebhookError } from './errors.js';
 import { EventMatch } from './event-match.js';
+import { FilterMatch } from './filter-match.js';
+import { SubscriptionService } from './subscription-service.js';
 
 /** @typedef {import('../types.js').EventRow} EventRow */
 /** @typedef {import('../types.js').DeliveryRow} DeliveryRow */
@@ -14,6 +16,10 @@ import { EventMatch } from './event-match.js';
 export class EventService {
   static TEST_TYPE = 'webhook.test';
   static REPLAY_BATCH = 1_000;
+  static REDELIVER_DEFAULT_LIMIT = 200;
+  static REDELIVER_MAX_LIMIT = 1_000;
+  /** Statuses that make another delivery of the same event to the same subscription pointless. */
+  static SETTLED_OR_ACTIVE = new Set(['pending', 'running', 'retrying', 'succeeded']);
 
   /**
    * @param {object} deps
@@ -35,6 +41,21 @@ export class EventService {
 
   get maxAttempts() {
     return this.options.retryScheduleSec.length + 1;
+  }
+
+  /** Attempts a delivery to this subscription gets: its own policy, else the server schedule. @param {SubscriptionRow} sub */
+  maxAttemptsFor(sub) {
+    return SubscriptionService.retryOf(sub)?.maxAttempts ?? this.maxAttempts;
+  }
+
+  /**
+   * Whether this subscription wants the event: type pattern first, then every payload filter rule.
+   * @param {SubscriptionRow} sub @param {EventRow} event
+   */
+  static wants(sub, event) {
+    if (!EventMatch.any(JSON.parse(sub.events), event.type)) return false;
+    const rules = SubscriptionService.filterOf(sub);
+    return rules.length === 0 || FilterMatch.matches(rules, JSON.parse(event.data));
   }
 
   /**
@@ -70,7 +91,7 @@ export class EventService {
         }
         throw err;
       }
-      const targets = this.subscriptions.active().filter((s) => EventMatch.any(JSON.parse(s.events), type));
+      const targets = this.subscriptions.active().filter((s) => EventService.wants(s, event));
       return { event, deliveries: targets.map((s) => this.#queue(event, s, now)), duplicate: false };
     });
   }
@@ -100,18 +121,47 @@ export class EventService {
   replay(subscriptionId, { from, to = this.now() }) {
     const sub = this.subscriptions.require(subscriptionId);
     if (to <= from) throw new WebhookError('INVALID_RANGE', 'to must be after from');
-    const patterns = /** @type {string[]} */ (JSON.parse(sub.events));
     return this.db.transaction(() => {
       const now = this.now();
       let queued = 0;
       let afterSeq = 0;
       for (;;) {
         const batch = this.events.range(from, to, EventService.REPLAY_BATCH, afterSeq);
-        for (const e of batch) if (EventMatch.any(patterns, e.type)) { this.#queue(e, sub, now); queued++; }
+        for (const e of batch) if (EventService.wants(sub, e)) { this.#queue(e, sub, now); queued++; }
         if (batch.length < EventService.REPLAY_BATCH) break;
         afterSeq = batch[batch.length - 1].seq;
       }
       return { queued };
+    });
+  }
+
+  /**
+   * Bulk redelivery: one new delivery for every event of a window that this subscription wants and
+   * that it has not received and is not about to (no `succeeded`, `pending`, `running` or `retrying`
+   * delivery for the pair). Failed and cancelled deliveries, and events the subscription never got
+   * (created late, or filtered out at the time), are what it catches. Idempotent per (subscription,
+   * event): a second call over the same window queues nothing, because the first call's deliveries
+   * are now pending. Paged by event `seq`: at most `limit` events are scanned per call and
+   * `nextCursor` says where to continue, `null` once the window is exhausted.
+   * @param {string} subscriptionId
+   * @param {{ since: number, until?: number, types?: string[], limit?: number, cursor?: number }} q
+   */
+  redeliverBulk(subscriptionId, { since, until = this.now(), types, limit = EventService.REDELIVER_DEFAULT_LIMIT, cursor = 0 }) {
+    const sub = this.subscriptions.require(subscriptionId);
+    if (until <= since) throw new WebhookError('INVALID_RANGE', 'until must be after since');
+    const wanted = types === undefined ? null : new Set(types.map((t) => EventMatch.assertType(t)));
+    return this.db.transaction(() => {
+      const now = this.now();
+      const batch = this.events.range(since, until, limit, cursor);
+      let queued = 0;
+      let skipped = 0;
+      for (const e of batch) {
+        if ((wanted !== null && !wanted.has(e.type)) || !EventService.wants(sub, e)) continue;
+        if (this.deliveries.statesFor(sub.id, e.id).some((s) => EventService.SETTLED_OR_ACTIVE.has(s))) { skipped++; continue; }
+        this.#queue(e, sub, now);
+        queued++;
+      }
+      return { scanned: batch.length, queued, skipped, nextCursor: batch.length < limit ? null : batch[batch.length - 1].seq };
     });
   }
 
@@ -145,10 +195,14 @@ export class EventService {
 
   /**
    * Delay before the retry that follows attempt number `attempt` (1-based), or null when the
-   * schedule is exhausted.
+   * schedule is exhausted: the subscription's own exponential policy when it has one, else the
+   * server's `RETRY_SCHEDULE_SEC`.
    * @param {number} attempt
+   * @param {SubscriptionRow} [sub]
    */
-  retryDelayMs(attempt) {
+  retryDelayMs(attempt, sub) {
+    const own = sub ? SubscriptionService.retryOf(sub) : null;
+    if (own) return attempt >= own.maxAttempts ? null : Math.min(own.backoffBaseSec * 2 ** (attempt - 1), own.backoffCapSec) * 1000;
     const sec = this.options.retryScheduleSec[attempt - 1];
     return sec === undefined ? null : sec * 1000;
   }
@@ -159,7 +213,7 @@ export class EventService {
    * @param {number} now
    */
   #queue(event, sub, now) {
-    return this.deliveries.insert({ eventId: event.id, subscriptionId: sub.id, maxAttempts: this.maxAttempts, nextAttemptAt: now }, now);
+    return this.deliveries.insert({ eventId: event.id, subscriptionId: sub.id, maxAttempts: this.maxAttemptsFor(sub), nextAttemptAt: now }, now);
   }
 
   static newId() {

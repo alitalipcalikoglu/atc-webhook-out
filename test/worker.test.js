@@ -34,7 +34,7 @@ test('Worker: delivery carries signature, ids, custom headers and the event body
   assert.equal('traceparent' in req.headers, false);
   assert.equal('x-request-id' in req.headers, false);
   assert.ok(Signer.verify(secret, req.body, String(req.headers['x-webhook-signature']), { now: clock.now(), scope: { method: req.method, path: req.url } }), 'signature verifies with the subscriber secret against the raw body');
-  assert.deepEqual(worker.counters, { succeeded: 1, failed: 0, retried: 0, disabled: 0 });
+  assert.deepEqual(worker.counters, { succeeded: 1, failed: 0, retried: 0, disabled: 0, throttled: 0 });
 });
 
 test('Worker: retry schedule, then success; rotation signs with both secrets', async (t) => {
@@ -65,7 +65,7 @@ test('Worker: retry schedule, then success; rotation signs with both secrets', a
   assert.ok(Signer.verify(rotated.secret, last.body, String(last.headers['x-webhook-signature']), { now: clock.now(), scope: { method: last.method, path: last.url } }), 'new secret');
   assert.ok(Signer.verify(first, last.body, String(last.headers['x-webhook-signature']), { now: clock.now(), scope: { method: last.method, path: last.url } }), 'old secret still valid in the grace');
   assert.equal(subscriptions.get(sub.id)?.last_status, 'succeeded');
-  assert.deepEqual(worker.counters, { succeeded: 1, failed: 0, retried: 2, disabled: 0 });
+  assert.deepEqual(worker.counters, { succeeded: 1, failed: 0, retried: 2, disabled: 0, throttled: 0 });
 });
 
 test('Worker: dead deliveries count against the subscription; disabled after the threshold; resume resets', async (t) => {

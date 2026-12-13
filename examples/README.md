@@ -11,6 +11,10 @@ Scenario-driven walkthroughs of every feature. Requests to `/v1/*` need `Authori
 | [Ordering and per-subscription concurrency](ordering-and-concurrency.md) | Best-effort `ordered: true` delivery, the per-subscription concurrency cap |
 | [Automatic disable](disable.md) | Consecutive failures, the disabled state, resuming, catching up |
 | [Replaying events](replay.md) | Re-queueing a time window for one subscriber after downtime or a late subscription |
+| [Bulk redelivery](bulk-redeliver.md) | Re-sending a window without duplicating succeeded or in-progress deliveries; paging by seq |
+| [Delivery policies](delivery-policies.md) | Per-subscription retry policy, timeout and rate limit; the operator bounds |
+| [Payload filters](filters.md) | `filter` rules on event data; where they apply |
+| [Receiver authentication](receiver-auth.md) | OAuth2 client credentials with token cache and refresh, bearer, basic; write-only secrets |
 | [Rotating a secret](rotation.md) | Dual-signed grace period, the receiver's steps |
 | [Testing a subscription](testing.md) | The `webhook.test` event |
 | [Events and deliveries](history.md) | Listing, filters, pagination, event types, stats |

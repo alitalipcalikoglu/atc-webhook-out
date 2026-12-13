@@ -8,6 +8,7 @@ import { Database } from './db.js';
 import { EventService } from './domain/event-service.js';
 import { SubscriptionService } from './domain/subscription-service.js';
 import { WebhookApi } from './http/webhook-api.js';
+import { AuthProvider } from './net/auth-provider.js';
 import { HttpCaller } from './net/http-caller.js';
 import { NetGuard } from '@atc-web/atc-service-core/http';
 import { DeliveryStore } from './store/delivery-store.js';
@@ -45,6 +46,7 @@ export class Application {
     this.subscriptionService = new SubscriptionService({ subscriptions: this.subscriptions, guard, box: new SecretBox(config.secretsKey), options: config });
     this.eventService = new EventService({ db: this.db, events: this.events, deliveries: this.deliveries, subscriptions: this.subscriptions, options: config });
     this.caller = new HttpCaller({ guard, timeoutMs: config.deliveryTimeoutMs });
+    this.authProvider = new AuthProvider({ guard });
     /** @type {import('fastify').FastifyInstance|null} */
     this.app = null;
     /** @type {Worker|null} */
@@ -81,7 +83,7 @@ export class Application {
       // Stage 6.1: drainMs bounds the worker's own wait for in-flight calls, strictly less than
       // forceExitMs below (same call-timeout ceiling, smaller margin) so a stuck drain logs and
       // lets the remaining shutdown steps at least attempt to run before the process force-exits.
-      this.worker = new Worker({ events: this.eventService, subscriptionService: this.subscriptionService, subscriptions: this.subscriptions, deliveries: this.deliveries, eventStore: this.events, presence: this.presence, caller: this.caller, log: log.child({ component: 'worker' }), options: { concurrency: config.workerConcurrency, pollMs: config.pollMs, retentionDays: config.eventRetentionDays, disableAfterFailures: config.disableAfterFailures, leaseMs: config.leaseMs, heartbeatMs: config.heartbeatMs, drainMs: config.drainMs, subscriptionConcurrencyMax: config.subscriptionConcurrencyMax } });
+      this.worker = new Worker({ events: this.eventService, subscriptionService: this.subscriptionService, subscriptions: this.subscriptions, deliveries: this.deliveries, eventStore: this.events, presence: this.presence, caller: this.caller, auth: this.authProvider, log: log.child({ component: 'worker' }), options: { concurrency: config.workerConcurrency, pollMs: config.pollMs, retentionDays: config.eventRetentionDays, disableAfterFailures: config.disableAfterFailures, leaseMs: config.leaseMs, heartbeatMs: config.heartbeatMs, drainMs: config.drainMs, subscriptionConcurrencyMax: config.subscriptionConcurrencyMax } });
     }
 
     /** @type {(() => (void|Promise<void>))[]} */

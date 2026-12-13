@@ -33,10 +33,13 @@ Engine: SQLite via `node:sqlite`'s `DatabaseSync` (`src/db.js`), one file at `DB
 with `PRAGMA journal_mode = WAL`, `synchronous = NORMAL`, `busy_timeout = 5000`, `foreign_keys =
 ON`.
 
-Schema (4 migrations, see below):
+Schema (5 migrations, see below):
 - `subscriptions` — id/name/url/event patterns/custom headers, `secret_enc`/`prev_secret_enc`/
   `prev_until` for the signing-secret rotation grace, `status` (`active`/`paused`/`disabled`),
-  failure counter and last-outcome fields; indexed on `status`.
+  failure counter and last-outcome fields; indexed on `status`. Since 1.38 the per-subscription
+  policy: `retry` (JSON or NULL = server schedule), `timeout_ms` (NULL = `DELIVERY_TIMEOUT_MS`),
+  `filter` (JSON rules, `'[]'`), `max_per_second` (0 = unlimited) and `auth_enc` (sealed receiver
+  credential or NULL).
 - `events` — id/type/data/idempotency key/source, `only_subscription` for test events; a unique
   partial index on `(source, idem_key)` enforces publish idempotency at the DB level, plus indexes
   on `(type, seq desc)` and `created_at`.
@@ -45,8 +48,9 @@ Schema (4 migrations, see below):
   `owner_token` (the fencing token of whoever currently holds the lease; null when not `running`)
   and `lease_until` (ms since epoch; null when not `running`, or a pre-Stage-6 leftover row).
   Indexed on the due-queue predicate (`next_attempt_at` where status is pending/retrying), on
-  `(subscription_id, id desc)`, `event_id`, `(status, id desc)`, `created_at`, and (Stage 6)
-  `lease_until` (partial, the reclaim sweep).
+  `(subscription_id, id desc)`, `event_id`, `(status, id desc)`, `created_at`, (Stage 6)
+  `lease_until` (partial, the reclaim sweep) and (1.38) `(subscription_id, event_id)` for the
+  bulk-redelivery pair lookup.
 - `worker_heartbeat` — one row per live worker process (`instance` primary key, `seen_at`); written
   on a timer by any process running a `Worker` loop, read by an API-only process's `/ready` and
   `/v1/stats` in place of the in-process `Worker` object it doesn't have.
@@ -54,9 +58,10 @@ Schema (4 migrations, see below):
 Migration mechanism: `Database.MIGRATIONS` is an ordered array of SQL strings; `#migrate()` reads
 `PRAGMA user_version`, and runs every migration whose index is `>= current` inside its own
 `BEGIN`/`COMMIT` (rolled back on error), then sets `user_version` to that index + 1. The array has
-4 entries: the full initial schema above, the Stage 6 lease ownership columns (`owner_token`,
-`lease_until`) and the `worker_heartbeat` table, the Stage 10 `ordered` flag on subscriptions, and
-the public delivery ids (`public_id`). Fresh install: `user_version` starts at 0 and all four run. Upgrade: only the entries
+5 entries: the full initial schema above, the Stage 6 lease ownership columns (`owner_token`,
+`lease_until`) and the `worker_heartbeat` table, the Stage 10 `ordered` flag on subscriptions,
+the public delivery ids (`public_id`), and the 1.38 policy columns plus the pair index. Fresh
+install: `user_version` starts at 0 and all five run. Upgrade: only the entries
 above the stored `user_version` run, after snapshotting a database with data. A future schema change would
 be added as a new array entry and would run automatically, once, the next time the process starts.
 
@@ -109,20 +114,22 @@ fixed this order — see below for what it was and why):
 **Before Stage 6** step 4 (audit flush) was step 2, running *before* the worker drained — see
 `atc-scheduler`'s identical fix for the general reasoning. The fix is purely a reordering.
 
-A force-exit timer is armed before any of this: `setTimeout(() => { log.error(...); process.exit(1); }, config.deliveryTimeoutMs + config.auditDrainMs + 10_000).unref()`. With the defaults `DELIVERY_TIMEOUT_MS=15000`
+A force-exit timer is armed before any of this: `setTimeout(() => { log.error(...); process.exit(1); }, config.maxDeliveryTimeoutMs + config.auditDrainMs + 10_000).unref()`, where `MAX_DELIVERY_TIMEOUT_MS` (1.38) is the
+largest per-attempt timeout any subscription may set and defaults to `DELIVERY_TIMEOUT_MS`; an OAuth token request
+runs inside the attempt's budget. With the defaults `DELIVERY_TIMEOUT_MS=15000`
 and `AUDIT_DRAIN_MS=5000` that is **30 s** (`test/shutdown.test.js` checks it against PM2).
 `atc-webhook-out/ecosystem.config.cjs` sets PM2's `kill_timeout: 210000` (210 s; 150 s before 1.35, 40 s
-before Stage 6). `DELIVERY_TIMEOUT_MS` is bounded at `max: 120_000` and `AUDIT_DRAIN_MS` at `max: 60_000`,
+before Stage 6). `MAX_DELIVERY_TIMEOUT_MS` is bounded at `max: 120_000` and `AUDIT_DRAIN_MS` at `max: 60_000`,
 so the worst-case force-exit timer is `120_000 + 60_000 + 10_000 = 190_000` ms — under the 210 s
 `kill_timeout` regardless of how either is configured within its validated range, closing the previously-real misconfiguration this section used to describe (raising
 `DELIVERY_TIMEOUT_MS` toward its own max used to push the force-exit timer past the old, static
 40 s `kill_timeout`).
 
 The five numbers that matter for shutdown, and why `drainMs < forceExitMs` by design (a 5 s margin):
-worker drain timeout (`drainMs = deliveryTimeoutMs + 5_000`) fires first and lets audit-flush/db-close
-still run; the outer force-exit timer (`deliveryTimeoutMs + auditDrainMs + 10_000`) is the hard backstop that calls
+worker drain timeout (`drainMs = maxDeliveryTimeoutMs + 5_000`) fires first and lets audit-flush/db-close
+still run; the outer force-exit timer (`maxDeliveryTimeoutMs + auditDrainMs + 10_000`) is the hard backstop that calls
 `process.exit(1)` if even those remaining steps hang; `DELIVERY_TIMEOUT_MS` is the external call's own
-timeout (what bounds one delivery attempt); `HEARTBEAT_MS` is how often an in-flight delivery renews
+timeout (what bounds one delivery attempt unless the subscription set `timeoutMs`, never above `MAX_DELIVERY_TIMEOUT_MS`); `HEARTBEAT_MS` is how often an in-flight delivery renews
 its lease; `LEASE_MS` is the lease TTL a stalled/crashed worker's claim expires after, for another
 worker to reclaim. PM2's `kill_timeout` (210 s) sits above all of them so PM2 never SIGKILLs before
 the app's own force-exit timer has a chance to run.
@@ -153,13 +160,16 @@ bounds.
 ## Timeouts
 - `DELIVERY_TIMEOUT_MS` (default 15 000, range 1 000–120 000) — per outbound call to a subscriber
   (`HttpCaller`/`node:http`'s socket `timeout`); firing destroys the request with a retryable
-  `CallError` (`code: 'TIMEOUT'`).
+  `CallError` (`code: 'TIMEOUT'`). A subscription's `timeoutMs` overrides it for that receiver, up to
+  `MAX_DELIVERY_TIMEOUT_MS` (default = `DELIVERY_TIMEOUT_MS`, never below it, max 120 000).
+- OAuth2 token request (`AuthProvider`): `min(10_000, timeoutMs / 2)` inside the attempt's budget; the
+  receiver then gets what is left, never less than half.
 - Audit-service HTTP calls: `timeoutMs` default 5 000 ms per batch POST (`AbortSignal.timeout`,
   `AuditClient` constructor default) — **not** exposed as an env var; `Application` wires
   `AuditClient` with only `target`, so this and `flushMs`/`batchSize` always use their code
   defaults.
 - SQLite `busy_timeout` PRAGMA: 5 000 ms wait on a locked database before erroring.
-- Shutdown force-exit: `DELIVERY_TIMEOUT_MS + 10_000` ms (see Graceful shutdown).
+- Shutdown force-exit: `MAX_DELIVERY_TIMEOUT_MS + AUDIT_DRAIN_MS + 10_000` ms (see Graceful shutdown).
 - `LEASE_MS` (default 30 000 ms, range 2 000–300 000) / `HEARTBEAT_MS` (default 10 000 ms, `min`
   250, must be `<LEASE_MS`) — Stage 6: the lease a claimed delivery holds, and how often an
   in-flight call renews it. Deliberately independent of `DELIVERY_TIMEOUT_MS` — a call can run far

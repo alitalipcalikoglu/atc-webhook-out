@@ -42,6 +42,32 @@
  * @property {number} rateLimitMax
  * @property {number} leaseMs          How long a claimed delivery's lease lasts without a heartbeat.
  * @property {number} heartbeatMs      How often an in-flight delivery's lease is renewed; must be < leaseMs.
+ * @property {number} maxDeliveryTimeoutMs  Largest `timeoutMs` a subscription may set; the shutdown timers are sized against it.
+ * @property {number} maxRetryAttempts      Largest `retry.maxAttempts` a subscription may set.
+ * @property {number} maxBackoffCapSec      Largest `retry.backoffCapSec` a subscription may set.
+ */
+
+/**
+ * A subscription's own retry policy: `maxAttempts` attempts in all, the delay before retry n being
+ * `min(backoffBaseSec × 2^(n-1), backoffCapSec)` seconds.
+ * @typedef {object} RetryPolicy
+ * @property {number} maxAttempts
+ * @property {number} backoffBaseSec
+ * @property {number} backoffCapSec
+ */
+
+/**
+ * One payload filter rule: `path` is a dot path into the event's `data`; every rule of a
+ * subscription must match for the event to be queued.
+ * @typedef {object} FilterRule
+ * @property {string} path
+ * @property {'eq'|'neq'|'in'|'exists'} op
+ * @property {unknown} [value]  `eq`/`neq`: any JSON scalar; `in`: an array of scalars; `exists`: boolean (default true).
+ */
+
+/**
+ * How deliveries authenticate to the receiver, on top of the signature. Stored sealed.
+ * @typedef {{ type: 'oauth2', tokenUrl: string, clientId: string, clientSecret: string, scope?: string }|{ type: 'bearer', token: string }|{ type: 'basic', username: string, password: string }} SubscriptionAuth
  */
 
 /** @typedef {import('./config.js').Config} Config */
@@ -67,6 +93,11 @@
  * @property {number} created_at
  * @property {number} updated_at
  * @property {number} ordered  0/1 — best-effort ordered delivery (Stage 10); see DeliveryStore#claim.
+ * @property {string|null} retry       JSON {@link RetryPolicy}; null = the server's RETRY_SCHEDULE_SEC.
+ * @property {number|null} timeout_ms  null = DELIVERY_TIMEOUT_MS.
+ * @property {string} filter           JSON array of {@link FilterRule}.
+ * @property {number} max_per_second   0 = unlimited.
+ * @property {string|null} auth_enc    Sealed JSON {@link SubscriptionAuth}; null = signature only.
  */
 
 /**

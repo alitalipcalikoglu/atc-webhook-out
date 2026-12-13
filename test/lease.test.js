@@ -4,6 +4,7 @@ import { Database } from '../src/db.js';
 import { EventService } from '../src/domain/event-service.js';
 import { SubscriptionService } from '../src/domain/subscription-service.js';
 import { SecretBox } from '../src/crypto/secret-box.js';
+import { AuthProvider } from '../src/net/auth-provider.js';
 import { HttpCaller } from '../src/net/http-caller.js';
 import { NetGuard } from '@atc-web/atc-service-core/http';
 import { DeliveryStore } from '../src/store/delivery-store.js';
@@ -99,7 +100,7 @@ test('Worker: a late-returning owner cannot overwrite a delivery another worker 
   const [claimed] = svc.deliveries.claim(svc.clock.now(), 1, 5_000, 1_000_000);
   const staleToken = /** @type {string} */ (claimed.owner_token);
   svc.clock.advance(6_000);
-  const worker2 = new Worker({ events: svc.eventService, subscriptionService: svc.subscriptionService, subscriptions: svc.subscriptions, deliveries: svc.deliveries, eventStore: svc.events, presence: new HeartbeatStore(new Database(':memory:')), caller: new HttpCaller({ guard: new NetGuard({ allowHttp: true, allowPrivate: true, allowedHosts: [] }), timeoutMs: 5000 }), log: silent, options: { concurrency: 1, pollMs: 100, retentionDays: 30, disableAfterFailures: 10, leaseMs: 5_000, heartbeatMs: 1_000, drainMs: 5_000, subscriptionConcurrencyMax: 1_000_000 }, now: svc.clock.now });
+  const worker2 = new Worker({ events: svc.eventService, subscriptionService: svc.subscriptionService, subscriptions: svc.subscriptions, deliveries: svc.deliveries, eventStore: svc.events, presence: new HeartbeatStore(new Database(':memory:')), caller: new HttpCaller({ guard: new NetGuard({ allowHttp: true, allowPrivate: true, allowedHosts: [] }), timeoutMs: 5000 }), auth: svc.auth, log: silent, options: { concurrency: 1, pollMs: 100, retentionDays: 30, disableAfterFailures: 10, leaseMs: 5_000, heartbeatMs: 1_000, drainMs: 5_000, subscriptionConcurrencyMax: 1_000_000 }, now: svc.clock.now });
   worker2.recover();
   const afterReclaim = svc.deliveries.get(d.id);
   assert.equal(afterReclaim?.status, 'retrying');
@@ -122,7 +123,7 @@ test('Worker: heartbeat keeps a long in-flight call owned across the original le
   const subscriptionService = new SubscriptionService({ subscriptions, guard, box, options: config });
   const eventService = new EventService({ db, events, deliveries, subscriptions, options: config });
   const caller = new HttpCaller({ guard, timeoutMs: 2000 });
-  const worker = new Worker({ events: eventService, subscriptionService, subscriptions, deliveries, eventStore: events, presence, caller, log: silent, options: { concurrency: 1, pollMs: 50, retentionDays: 30, disableAfterFailures: 10, leaseMs: 120, heartbeatMs: 40, drainMs: 5_000, subscriptionConcurrencyMax: 1_000_000 } });
+  const worker = new Worker({ events: eventService, subscriptionService, subscriptions, deliveries, eventStore: events, presence, caller, auth: new AuthProvider({ guard }), log: silent, options: { concurrency: 1, pollMs: 50, retentionDays: 30, disableAfterFailures: 10, leaseMs: 120, heartbeatMs: 40, drainMs: 5_000, subscriptionConcurrencyMax: 1_000_000 } });
   subscriptionService.create({ name: 's', url: `${rx.url}/x`, events: ['*'] }, 'console');
   const { deliveries: [d] } = eventService.publish({ type: 'x', data: {} }, 'src');
   await worker.tick();
@@ -154,7 +155,7 @@ test('Worker: stop() is bounded by drainMs even if an in-flight call never resol
     error(/** @type {object} */ obj, /** @type {string} */ msg) { errors.push([obj, msg]); },
   });
   const stuckCaller = { call: () => new Promise(() => {}) };
-  const worker = new Worker({ events: t.eventService, subscriptionService: t.subscriptionService, subscriptions: t.subscriptions, deliveries: t.deliveries, eventStore: t.events, presence: new HeartbeatStore(new Database(':memory:')), caller: /** @type {any} */ (stuckCaller), log, options: { concurrency: 1, pollMs: 20, retentionDays: 30, disableAfterFailures: 10, leaseMs: 30_000, heartbeatMs: 1_000, drainMs: 100, subscriptionConcurrencyMax: 1_000_000 }, now: t.clock.now });
+  const worker = new Worker({ events: t.eventService, subscriptionService: t.subscriptionService, subscriptions: t.subscriptions, deliveries: t.deliveries, eventStore: t.events, presence: new HeartbeatStore(new Database(':memory:')), caller: /** @type {any} */ (stuckCaller), auth: t.auth, log, options: { concurrency: 1, pollMs: 20, retentionDays: 30, disableAfterFailures: 10, leaseMs: 30_000, heartbeatMs: 1_000, drainMs: 100, subscriptionConcurrencyMax: 1_000_000 }, now: t.clock.now });
   worker.start();
   const deadline = Date.now() + 2_000;
   while (t.deliveries.stats(0).byStatus.running === 0 && Date.now() < deadline) await new Promise((r) => setTimeout(r, 10));

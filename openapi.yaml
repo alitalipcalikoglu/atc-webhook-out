@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: atc-webhook-out
-  version: "1.1.0"
+  version: "1.2.0"
   description: |
     Outbound webhooks: subscriptions with event patterns, fan-out on publish, HMAC-signed
     deliveries with scheduled retries, secret rotation, delivery history.
@@ -178,7 +178,7 @@ paths:
                     items:
                       type: string
                     description: Static list of always-on capabilities.
-                    example: [replay, rotate, test-delivery, redeliver]
+                    example: [replay, rotate, test-delivery, redeliver, bulk-redeliver, per-subscription-retry, payload-filter, rate-limit, receiver-auth]
                   schemaVersion:
                     type: integer
                     description: Current database schema version (PRAGMA user_version).
@@ -251,7 +251,9 @@ paths:
             One of: `VALIDATION_FAILED` (request body fails the JSON Schema), `INVALID_URL`
             (target URL rejected by the outbound-target guard — scheme, host or private-network
             policy), `INVALID_PATTERN` (an `events` entry is not an exact type, `*`, or a
-            `name.*` prefix), `INVALID_HEADER` (a custom header name/value is not allowed).
+            `name.*` prefix), `INVALID_HEADER` (a custom header name/value is not allowed),
+            `INVALID_RETRY`, `INVALID_TIMEOUT`, `INVALID_FILTER`, `INVALID_RATE`, `INVALID_AUTH`
+            (a policy field is outside the server's bounds or malformed).
           content:
             application/json:
               schema:
@@ -534,6 +536,102 @@ paths:
           $ref: '#/components/responses/SubscriptionNotFound'
         '429':
           $ref: '#/components/responses/RateLimited'
+
+  /v1/subscriptions/{id}/redeliver:
+    post:
+      operationId: atc-webhook-out.subscriptions.redeliver
+      summary: Bulk redelivery of a time window to this subscription
+      description: |
+        Queues one new delivery for every non-test event in `[since, until)` that this subscription
+        wants (type patterns and payload filter) and that it has not received and is not about to:
+        a pair (subscription, event) with a `succeeded`, `pending`, `running` or `retrying` delivery
+        is skipped. What it catches: `failed` and `cancelled` deliveries, and events the subscription
+        never got (created while it was paused or disabled, or filtered out at the time). Idempotent
+        per pair: a second call over the same window queues nothing, because the first call's
+        deliveries are now pending. Unlike `replay`, which always creates new rows, this never
+        duplicates a successful or in-progress delivery.
+
+        Paged by event `seq`: at most `limit` events (default 200, max 1000) are scanned per call,
+        `nextCursor` is the `seq` to pass as `cursor` for the next page, `null` once the window is
+        exhausted. `types` narrows the window to exact event types. `until` defaults to now.
+      tags: [subscriptions]
+      x-stack-visibility: authenticated
+      x-required-role: write
+      security:
+        - ApiKeyAuth: []
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKeyHeader'
+        - name: id
+          in: path
+          required: true
+          schema: { $ref: '#/components/schemas/SubscriptionId' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [since]
+              properties:
+                since:
+                  $ref: '#/components/schemas/IsoDateTimeString'
+                until:
+                  $ref: '#/components/schemas/IsoDateTimeString'
+                types:
+                  type: array
+                  minItems: 1
+                  maxItems: 50
+                  items:
+                    $ref: '#/components/schemas/EventType'
+                limit:
+                  type: integer
+                  minimum: 1
+                  maximum: 1000
+                  default: 200
+                cursor:
+                  type: integer
+                  minimum: 0
+                  description: "`nextCursor` of the previous page; 0 or absent starts at the beginning of the window."
+      responses:
+        '202':
+          description: Accepted; the page has been scanned and its deliveries queued.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [scanned, queued, skipped, nextCursor]
+                properties:
+                  scanned:
+                    type: integer
+                    minimum: 0
+                    description: Events in this page, wanted or not.
+                  queued:
+                    type: integer
+                    minimum: 0
+                  skipped:
+                    type: integer
+                    minimum: 0
+                    description: Wanted events that already have a succeeded or active delivery.
+                  nextCursor:
+                    type: [integer, 'null']
+              example:
+                scanned: 200
+                queued: 17
+                skipped: 183
+                nextCursor: 4821
+        '400':
+          description: "`VALIDATION_FAILED` (shape), `INVALID_RANGE` (`since`/`until` fails `Date.parse`, or `until` is not after `since`), `INVALID_EVENT_TYPE` (a `types` entry)."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/SubscriptionNotFound'
 
   /v1/subscriptions/{id}/replay:
     post:
@@ -1076,7 +1174,8 @@ components:
               type: string
               description: >-
                 Stable machine-readable error code: `VALIDATION_FAILED`, `INVALID_URL`, `INVALID_PATTERN`,
-                `INVALID_HEADER`, `INVALID_EVENT_TYPE`, `INVALID_RANGE`, `INVALID_IDEMPOTENCY_KEY` (400);
+                `INVALID_HEADER`, `INVALID_EVENT_TYPE`, `INVALID_RANGE`, `INVALID_IDEMPOTENCY_KEY`,
+                `INVALID_RETRY`, `INVALID_TIMEOUT`, `INVALID_FILTER`, `INVALID_RATE`, `INVALID_AUTH` (400);
                 `UNAUTHORIZED` (401); `FORBIDDEN` (403); `SUBSCRIPTION_NOT_FOUND`, `EVENT_NOT_FOUND`,
                 `DELIVERY_NOT_FOUND`, `NOT_FOUND` (unknown route, 404); `SUBSCRIPTION_EXISTS`,
                 `DELIVERY_NOT_CANCELLABLE`, `IDEMPOTENCY_MISMATCH`, `IDEMPOTENCY_IN_PROGRESS` (409);
@@ -1200,6 +1299,22 @@ components:
         ordered:
           type: boolean
           description: Best-effort in-order delivery for this subscription (at most one in-flight delivery at a time). Default false.
+        retry:
+          $ref: '#/components/schemas/RetryPolicy'
+        timeoutMs:
+          type: [integer, 'null']
+          minimum: 1000
+          maximum: 120000
+          description: "Per-attempt timeout for this receiver; null = the server's `DELIVERY_TIMEOUT_MS`. Capped by `MAX_DELIVERY_TIMEOUT_MS` (`INVALID_TIMEOUT`)."
+        filter:
+          $ref: '#/components/schemas/Filter'
+        maxPerSecond:
+          type: integer
+          minimum: 0
+          maximum: 10000
+          description: Deliveries per second to this receiver (token bucket in each worker process); 0 = unlimited.
+        auth:
+          $ref: '#/components/schemas/AuthInput'
 
     PatchSubscriptionBody:
       type: object
@@ -1228,10 +1343,101 @@ components:
           description: 'true resumes (also from `disabled`, resetting the failure counter); false pauses.'
         ordered:
           type: boolean
+        retry:
+          $ref: '#/components/schemas/RetryPolicy'
+        timeoutMs:
+          type: [integer, 'null']
+          minimum: 1000
+          maximum: 120000
+          description: "Per-attempt timeout for this receiver; null = the server's `DELIVERY_TIMEOUT_MS`. Capped by `MAX_DELIVERY_TIMEOUT_MS` (`INVALID_TIMEOUT`)."
+        filter:
+          $ref: '#/components/schemas/Filter'
+        maxPerSecond:
+          type: integer
+          minimum: 0
+          maximum: 10000
+          description: Deliveries per second to this receiver (token bucket in each worker process); 0 = unlimited.
+        auth:
+          description: Replaces the whole credential; `null` clears it. Omit to keep the current one. Never patched field by field.
+          $ref: '#/components/schemas/AuthInput'
+
+    RetryPolicy:
+      type: [object, 'null']
+      additionalProperties: false
+      required: [maxAttempts]
+      description: "The subscription's own retry policy; null = the server's `RETRY_SCHEDULE_SEC`. Attempt n (1-based) is retried after `min(backoffBaseSec × 2^(n-1), backoffCapSec)` seconds until `maxAttempts` attempts were made. Bounded by `MAX_RETRY_ATTEMPTS` and `MAX_BACKOFF_CAP_SEC` (`INVALID_RETRY`)."
+      properties:
+        maxAttempts:
+          type: integer
+          minimum: 1
+          maximum: 50
+        backoffBaseSec:
+          type: integer
+          minimum: 1
+          maximum: 604800
+          default: 60
+        backoffCapSec:
+          type: integer
+          minimum: 1
+          maximum: 604800
+          default: 3600
+
+    Filter:
+      type: array
+      maxItems: 20
+      description: "Payload rules on the event's `data`; every rule must match for the event to be queued (evaluated at publish, replay and bulk redeliver). A filtered-out event leaves no delivery. `path` is a dot path (`order.total`); arrays are opaque (`items.0` never matches)."
+      items:
+        type: object
+        additionalProperties: false
+        required: [path, op]
+        properties:
+          path:
+            type: string
+            minLength: 1
+            maxLength: 200
+            pattern: '^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$'
+          op:
+            type: string
+            enum: [eq, neq, in, exists]
+          value:
+            description: "`eq`/`neq`: a string, number, boolean or null; `in`: 1–50 such scalars; `exists`: boolean, default true. `neq` passes when the field is missing."
+
+    AuthInput:
+      type: [object, 'null']
+      additionalProperties: false
+      required: [type]
+      description: "Receiver credential sent as `Authorization` on top of the signature. Write-only: responses show `AuthSummary`. `oauth2` is the client-credentials grant (RFC 6749 §4.4; client id and secret in the Basic header, `scope` optional) against `tokenUrl`, which obeys the same outbound-target policy as `url`; the token is cached per subscription until 30 s before `expires_in` (300 s when absent) and refreshed once when the receiver answers 401."
+      properties:
+        type:
+          type: string
+          enum: [oauth2, bearer, basic]
+        tokenUrl: { type: string, minLength: 8, maxLength: 2048 }
+        clientId: { type: string, minLength: 1, maxLength: 200 }
+        clientSecret: { type: string, minLength: 1, maxLength: 1000 }
+        scope: { type: string, maxLength: 500 }
+        token: { type: string, minLength: 1, maxLength: 4096 }
+        username: { type: string, minLength: 1, maxLength: 200 }
+        password: { type: string, maxLength: 1000 }
+
+    AuthSummary:
+      type: [object, 'null']
+      description: "The credential as the API shows it: kind and non-secret parts; `secret: set` stands in for the secret."
+      required: [type, secret]
+      properties:
+        type:
+          type: string
+          enum: [oauth2, bearer, basic]
+        secret:
+          type: string
+          const: set
+        tokenUrl: { type: string }
+        clientId: { type: string }
+        scope: { type: [string, 'null'] }
+        username: { type: string }
 
     Subscription:
       type: object
-      required: [id, name, description, url, events, headers, status, consecutiveFailures, lastDeliveryAt, lastStatus, secretRotatedUntil, createdBy, createdAt, updatedAt, ordered]
+      required: [id, name, description, url, events, headers, status, consecutiveFailures, lastDeliveryAt, lastStatus, secretRotatedUntil, createdBy, createdAt, updatedAt, ordered, retry, timeoutMs, filter, maxPerSecond, auth]
       properties:
         id:
           $ref: '#/components/schemas/SubscriptionId'
@@ -1275,6 +1481,16 @@ components:
           format: date-time
         ordered:
           type: boolean
+        retry:
+          $ref: '#/components/schemas/RetryPolicy'
+        timeoutMs:
+          type: [integer, 'null']
+        filter:
+          $ref: '#/components/schemas/Filter'
+        maxPerSecond:
+          type: integer
+        auth:
+          $ref: '#/components/schemas/AuthSummary'
 
     SubscriptionWithSecret:
       type: object
@@ -1461,12 +1677,16 @@ components:
               oneOf:
                 - type: 'null'
                 - type: object
-                  required: [succeeded, failed, retried, disabled]
+                  required: [succeeded, failed, retried, disabled, throttled]
                   properties:
                     succeeded: { type: integer, minimum: 0 }
                     failed: { type: integer, minimum: 0 }
                     retried: { type: integer, minimum: 0 }
                     disabled: { type: integer, minimum: 0 }
+                    throttled:
+                      type: integer
+                      minimum: 0
+                      description: Due deliveries a pass left queued because their subscription's `maxPerSecond` was spent (a delivery counts once per pass it waits).
 
     DeliveryStatusCounts:
       type: object

@@ -4,8 +4,9 @@
 // Environment comes from ./.env via Node's --env-file, so secrets never sit in this file.
 const path = require('node:path');
 
-// kill_timeout must safely exceed the internal force-exit timer (`DELIVERY_TIMEOUT_MS + AUDIT_DRAIN_MS + 10s`,
-// config.js forceExitMs), which is itself bounded by the config-validation ceilings of DELIVERY_TIMEOUT_MS
+// kill_timeout must safely exceed the internal force-exit timer (`MAX_DELIVERY_TIMEOUT_MS + AUDIT_DRAIN_MS + 10s`,
+// config.js forceExitMs; MAX_DELIVERY_TIMEOUT_MS defaults to DELIVERY_TIMEOUT_MS and caps a subscription's own
+// timeoutMs), which is itself bounded by the config-validation ceilings of MAX_DELIVERY_TIMEOUT_MS
 // (120_000 ms) and AUDIT_DRAIN_MS (60_000 ms) — this file is loaded by PM2 with plain require(), before
 // .env is ever read, so it cannot see the operator's actual values; it has to assume the worst case
 // that config validation still allows. 210_000 = 120_000 + 60_000 + 10_000 (the force-exit margin)
@@ -28,8 +29,8 @@ module.exports = {
       wait_ready: true,         // process.send('ready') after listen() (or, worker-only, after start())
       listen_timeout: 10000,
       kill_timeout: KILL_TIMEOUT_MS, // SIGTERM → stop claiming → stop HTTP intake → drain in-flight
-                                     // (up to DELIVERY_TIMEOUT_MS) → flush audit → close DB → exit
-                                     // (internal force-exit at DELIVERY_TIMEOUT_MS + 10s)
+                                     // (up to MAX_DELIVERY_TIMEOUT_MS) → flush audit → close DB → exit
+                                     // (internal force-exit at MAX_DELIVERY_TIMEOUT_MS + AUDIT_DRAIN_MS + 10s)
       merge_logs: true,
       env: { NODE_ENV: 'production' },
     },

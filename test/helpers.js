@@ -5,6 +5,7 @@ import { Database } from '../src/db.js';
 import { EventService } from '../src/domain/event-service.js';
 import { SubscriptionService } from '../src/domain/subscription-service.js';
 import { WebhookApi } from '../src/http/webhook-api.js';
+import { AuthProvider } from '../src/net/auth-provider.js';
 import { HttpCaller } from '../src/net/http-caller.js';
 import { NetGuard } from '@atc-web/atc-service-core/http';
 import { DeliveryStore } from '../src/store/delivery-store.js';
@@ -76,8 +77,9 @@ export function testService(overrides) {
   const subscriptionService = new SubscriptionService({ subscriptions, guard, box, options: config, now: clock.now });
   const eventService = new EventService({ db, events, deliveries, subscriptions, options: config, now: clock.now });
   const caller = new HttpCaller({ guard, timeoutMs: config.deliveryTimeoutMs, now: clock.now });
-  const worker = new Worker({ events: eventService, subscriptionService, subscriptions, deliveries, eventStore: events, presence, caller, log: silent, options: { concurrency: config.workerConcurrency, pollMs: config.pollMs, retentionDays: config.eventRetentionDays, disableAfterFailures: config.disableAfterFailures, leaseMs: config.leaseMs, heartbeatMs: config.heartbeatMs, drainMs: 5_000, subscriptionConcurrencyMax: config.subscriptionConcurrencyMax }, now: clock.now });
-  return { config, clock, db, subscriptions, events, deliveries, presence, guard, box, subscriptionService, eventService, caller, worker, now: clock.now };
+  const auth = new AuthProvider({ guard, now: clock.now });
+  const worker = new Worker({ events: eventService, subscriptionService, subscriptions, deliveries, eventStore: events, presence, caller, auth, log: silent, options: { concurrency: config.workerConcurrency, pollMs: config.pollMs, retentionDays: config.eventRetentionDays, disableAfterFailures: config.disableAfterFailures, leaseMs: config.leaseMs, heartbeatMs: config.heartbeatMs, drainMs: 5_000, subscriptionConcurrencyMax: config.subscriptionConcurrencyMax }, now: clock.now });
+  return { config, clock, db, subscriptions, events, deliveries, presence, guard, box, subscriptionService, eventService, caller, auth, worker, now: clock.now };
 }
 
 /** Fully wired Fastify app. @param {Record<string, string>} [overrides] @param {object} [deps] Extra constructor deps, e.g. an AuditClient. */

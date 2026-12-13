@@ -1,6 +1,6 @@
 # Retries and dead deliveries
 
-The schedule is global, from `RETRY_SCHEDULE_SEC` (default `60,300,1800,7200,21600,86400`): after a retryable failure, retry 1 comes 1 minute later, retry 2 five minutes after that, then 30 min, 2 h, 6 h, 24 h. Seven attempts over roughly 33 hours, then the delivery is `failed` (dead).
+The schedule is global by default, from `RETRY_SCHEDULE_SEC` (default `60,300,1800,7200,21600,86400`); a subscription can replace it with its own exponential policy, see [Delivery policies](delivery-policies.md). With the default schedule: after a retryable failure, retry 1 comes 1 minute later, retry 2 five minutes after that, then 30 min, 2 h, 6 h, 24 h. Seven attempts over roughly 33 hours, then the delivery is `failed` (dead).
 
 ```
 attempt 1 ──503──▶ retrying (+60 s)

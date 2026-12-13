@@ -21,6 +21,7 @@ One event per completed write request, `outcome: "success"` for 2xx, `outcome: "
 | `atc-webhook-out.subscription.rotate` | `POST /v1/subscriptions/:id/rotate` |
 | `atc-webhook-out.subscription.test` | `POST /v1/subscriptions/:id/test` |
 | `atc-webhook-out.subscription.replay` | `POST /v1/subscriptions/:id/replay` |
+| `atc-webhook-out.subscription.redeliver` | `POST /v1/subscriptions/:id/redeliver` (meta: the window and `queued`/`skipped`) |
 | `atc-webhook-out.delivery.redeliver` | `POST /v1/deliveries/:id/redeliver` |
 | `atc-webhook-out.delivery.cancel` | `POST /v1/deliveries/:id/cancel` |
 
@@ -41,4 +42,4 @@ One event per completed write request, `outcome: "success"` for 2xx, `outcome: "
 }
 ```
 
-`meta` carries the request patch or a summary (counts) where useful; secrets never appear in it. For `atc-webhook-out.subscription.update` custom `headers` are reduced to their names: header values can hold credentials and are not forwarded. Query the audit service by `source=atc-webhook-out`, `actionPrefix=atc-webhook-out.` or by target to reconstruct what happened to an entity.
+`meta` carries the request patch or a summary (counts) where useful; secrets never appear in it. For `atc-webhook-out.subscription.update` custom `headers` are reduced to their names (header values can hold credentials and are not forwarded) and a receiver `auth` to its `type` alone; `create` records only the target id. Query the audit service by `source=atc-webhook-out`, `actionPrefix=atc-webhook-out.` or by target to reconstruct what happened to an entity.
