@@ -10,6 +10,7 @@ wcurl -X POST $WH/v1/subscriptions/sub_9f2c…/replay -d '{ "from": "2026-09-17T
 
 - Works on paused and disabled subscriptions too; the deliveries wait until the subscription is resumed.
 - Test events (`webhook.test`) are never replayed.
+- The window is walked by event sequence, so any number of events sharing one millisecond at a page boundary are replayed exactly once.
 - The window is bounded by `EVENT_RETENTION_DAYS`; older events are gone.
 - Large windows are processed in one transaction in batches of 1 000 events; a window with more than 1 000 events in the same millisecond stops at that millisecond (write the next call with `from` set to it).
 

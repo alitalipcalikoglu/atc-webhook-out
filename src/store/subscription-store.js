@@ -18,7 +18,7 @@ export class SubscriptionStore {
       update: db.prepare(`UPDATE subscriptions SET name = ?, description = ?, url = ?, events = ?, headers = ?, secret_enc = ?, prev_secret_enc = ?, prev_until = ?, status = ?, consecutive_failures = ?, updated_at = ?, ordered = ? WHERE id = ?`),
       delete: db.prepare(`DELETE FROM subscriptions WHERE id = ?`),
       active: db.prepare(`SELECT ${C} FROM subscriptions WHERE status = 'active'`),
-      outcome: db.prepare(`UPDATE subscriptions SET last_delivery_at = ?, last_status = ?, consecutive_failures = ?, status = ? WHERE id = ?`),
+      outcome: db.prepare(`UPDATE subscriptions SET last_delivery_at = ?, last_status = ?, consecutive_failures = ?, status = CASE WHEN ? = 1 AND status = 'active' THEN 'disabled' ELSE status END WHERE id = ?`),
       counts: db.prepare(`SELECT status, COUNT(*) AS n FROM subscriptions GROUP BY status`),
     };
     /** @type {Map<string, import('node:sqlite').StatementSync>} */
@@ -68,10 +68,11 @@ export class SubscriptionStore {
    * Record the end of a delivery: last outcome, the consecutive-failure counter and, when the
    * counter crosses the threshold, the automatic `disabled` status.
    * @param {string} id
-   * @param {{ at: number, status: 'succeeded'|'failed', consecutiveFailures: number, subscriptionStatus: import('../types.js').SubscriptionStatus }} o
+   * @param {{ at: number, status: 'succeeded'|'failed', consecutiveFailures: number, disable: boolean }} o `disable` moves an
+   *   `active` row to `disabled`; any other status (an operator's concurrent pause) is left as it is.
    */
   recordOutcome(id, o) {
-    this.stmt.outcome.run(o.at, o.status, o.consecutiveFailures, o.subscriptionStatus, id);
+    this.stmt.outcome.run(o.at, o.status, o.consecutiveFailures, o.disable ? 1 : 0, id);
   }
 
   counts() {

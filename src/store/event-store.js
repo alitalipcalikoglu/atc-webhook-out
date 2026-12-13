@@ -15,7 +15,7 @@ export class EventStore {
       insert: db.prepare(`INSERT INTO events (id, type, data, idem_key, source, only_subscription, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`),
       get: db.prepare(`SELECT ${C} FROM events WHERE id = ?`),
       byIdem: db.prepare(`SELECT ${C} FROM events WHERE source = ? AND idem_key = ?`),
-      range: db.prepare(`SELECT ${C} FROM events WHERE created_at >= ? AND created_at < ? AND only_subscription IS NULL ORDER BY seq LIMIT ?`),
+      range: db.prepare(`SELECT ${C} FROM events WHERE created_at >= ? AND created_at < ? AND seq > ? AND only_subscription IS NULL ORDER BY seq LIMIT ?`),
       // A paused/broken subscriber's still-queued (or in-flight) work must not be destroyed by
       // retention purge just because the event that created it happens to be old — the cascade on
       // events -> deliveries is real (ON DELETE CASCADE, db.js), so this exclusion is load-bearing,
@@ -53,11 +53,12 @@ export class EventStore {
   }
 
   /**
-   * Real (non-test) events in a time window, oldest first.
-   * @param {number} from @param {number} to @param {number} limit
+   * Real (non-test) events in a time window, oldest first, after `afterSeq` (keyset paging: a
+   * boundary with many events in one millisecond is neither repeated nor cut short).
+   * @param {number} from @param {number} to @param {number} limit @param {number} [afterSeq]
    */
-  range(from, to, limit) {
-    return /** @type {EventRow[]} */ (this.stmt.range.all(from, to, limit));
+  range(from, to, limit, afterSeq = 0) {
+    return /** @type {EventRow[]} */ (this.stmt.range.all(from, to, afterSeq, limit));
   }
 
   /**

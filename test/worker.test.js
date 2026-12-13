@@ -180,3 +180,37 @@ test('seed: subscriptions from SUBSCRIPTION_SEEDS are created once with the give
   assert.deepEqual(s.seed(seeds), []);
   assert.equal(subscriptions.byName('alert-hub')?.description, 'edited');
 });
+
+test('Worker: a database error after the call is logged, not an unhandled rejection; a concurrent pause is not overwritten by the outcome', async (t) => {
+  const rx = await receiver(() => ({ status: 200 }));
+  t.after(rx.close);
+  const { subscriptionService: s, eventService: ev, worker, deliveries, subscriptions, clock } = testService();
+  /** @type {string[]} */ const errors = [];
+  worker.log = /** @type {any} */ ({ ...worker.log, error: (/** @type {any} */ _o, /** @type {string} */ msg) => { errors.push(msg); } });
+  /** @type {unknown[]} */ const unhandled = [];
+  const onUnhandled = (/** @type {unknown} */ r) => unhandled.push(r);
+  process.on('unhandledRejection', onUnhandled);
+  t.after(() => process.off('unhandledRejection', onUnhandled));
+  s.create({ name: 'a', url: `${rx.url}/ok`, events: ['a'] }, 'console');
+  const { row: sub } = s.create({ name: 'b', url: `${rx.url}/ok`, events: ['b'] }, 'console');
+  const { deliveries: [d1] } = ev.publish({ type: 'a', data: {} }, 'x');
+  const finish = deliveries.finish.bind(deliveries);
+  deliveries.finish = () => { throw new Error('SQLITE_BUSY: database is locked'); };
+  await worker.tick();
+  await new Promise((r) => setImmediate(r));
+  deliveries.finish = finish;
+  assert.deepEqual(unhandled, []);
+  assert.match(errors.at(-1) ?? '', /could not be recorded/);
+  assert.equal(deliveries.get(d1.id)?.status, 'running', 'the lease stays; the stale sweep reclaims it later');
+
+  // an operator pauses while the attempt is in flight: the outcome keeps `paused`
+  clock.advance(60_000);
+  const { deliveries: [d2] } = ev.publish({ type: 'b', data: {} }, 'x');
+  const get = subscriptions.get.bind(subscriptions);
+  let paused = false;
+  subscriptions.get = (/** @type {string} */ id) => { const row = get(id); if (row && row.id === sub.id && !paused) { paused = true; s.update(sub.id, { enabled: false }); } return row; };
+  await worker.tick();
+  subscriptions.get = get;
+  assert.equal(deliveries.get(d2.id)?.status, 'succeeded');
+  assert.deepEqual([subscriptions.get(sub.id)?.status, subscriptions.get(sub.id)?.last_status], ['paused', 'succeeded']);
+});

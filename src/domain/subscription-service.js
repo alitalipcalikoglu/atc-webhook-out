@@ -114,6 +114,8 @@ export class SubscriptionService {
     let failures = row.consecutive_failures;
     if (patch.enabled === true && row.status !== 'active') { status = 'active'; failures = 0; }
     if (patch.enabled === false) status = 'paused';
+    // A new address is a new receiver: failures of the old one must not count toward disabling it.
+    if (patch.url !== undefined && patch.url !== row.url) failures = 0;
     return this.subscriptions.update({
       ...row,
       name: patch.name ?? row.name,

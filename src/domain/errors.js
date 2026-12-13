@@ -15,7 +15,7 @@ export class WebhookError extends Error {
     INVALID_EVENT_TYPE: 400,
     INVALID_RANGE: 400,
     EVENT_TOO_LARGE: 413,
-    INVALID_CURSOR: 400,
+    INVALID_IDEMPOTENCY_KEY: 400,
     FORBIDDEN: 403,
   };
 

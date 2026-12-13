@@ -74,7 +74,9 @@ test('SubscriptionService: create, validation, update, pause/resume, rotate, del
   let u = s.update(row.id, { enabled: false, description: 'd2' });
   assert.deepEqual([u.status, u.description, u.updated_at > row.updated_at], ['paused', 'd2', true]);
   // Simulate the automatic disable, then resume: counter resets.
-  s.subscriptions.recordOutcome(row.id, { at: clock.now(), status: 'failed', consecutiveFailures: 7, subscriptionStatus: 'disabled' });
+  s.update(row.id, { enabled: true });
+  s.subscriptions.recordOutcome(row.id, { at: clock.now(), status: 'failed', consecutiveFailures: 7, disable: true });
+  assert.equal(s.subscriptions.get(row.id)?.status, 'disabled');
   u = s.update(row.id, { enabled: true });
   assert.deepEqual([u.status, u.consecutive_failures], ['active', 0]);
   u = s.update(row.id, { events: ['user.*'], name: 'kargocu-b' });
@@ -158,4 +160,28 @@ test('EventService: publish falls back to the existing event on a UNIQUE violati
     ev.events.byIdempotencyKey = realByIdem;
     ev.events.insert = realInsert;
   }
+});
+
+test('EventService.replay pages by seq: a boundary millisecond with more events than one batch is neither repeated nor cut', () => {
+  const { subscriptionService: s, eventService: ev, deliveries, clock } = testService();
+  const sub = s.create({ name: 'late', url: 'https://api.partner.example/late', events: ['bulk.*'] }, 'console').row;
+  const t0 = clock.now();
+  for (let i = 0; i < 1_205; i++) ev.publish({ type: 'bulk.row', data: { i }, idempotencyKey: `bulk-${i}` }, 'x');
+  const out = ev.replay(sub.id, { from: t0, to: t0 + 1 });
+  assert.equal(out.queued, 1_205, 'every event of the same millisecond, exactly once');
+});
+
+test('SubscriptionService.update: a new url resets consecutive failures', () => {
+  const { subscriptionService: s, subscriptions } = testService();
+  const sub = s.create({ name: 'moved', url: 'https://api.partner.example/old', events: ['*'] }, 'console').row;
+  subscriptions.recordOutcome(sub.id, { at: 1, status: 'failed', consecutiveFailures: 7, disable: false });
+  s.update(sub.id, { description: 'same receiver' });
+  assert.equal(subscriptions.get(sub.id)?.consecutive_failures, 7);
+  s.update(sub.id, { url: 'https://api.partner.example/new' });
+  assert.equal(subscriptions.get(sub.id)?.consecutive_failures, 0);
+  subscriptions.recordOutcome(sub.id, { at: 2, status: 'failed', consecutiveFailures: 1, disable: true });
+  assert.equal(subscriptions.get(sub.id)?.status, 'disabled');
+  s.update(sub.id, { enabled: false });
+  subscriptions.recordOutcome(sub.id, { at: 3, status: 'failed', consecutiveFailures: 2, disable: true });
+  assert.equal(subscriptions.get(sub.id)?.status, 'paused', 'disable only moves an active row');
 });

@@ -104,13 +104,12 @@ export class EventService {
     return this.db.transaction(() => {
       const now = this.now();
       let queued = 0;
-      let cursor = from;
+      let afterSeq = 0;
       for (;;) {
-        const batch = this.events.range(cursor, to, EventService.REPLAY_BATCH);
+        const batch = this.events.range(from, to, EventService.REPLAY_BATCH, afterSeq);
         for (const e of batch) if (EventMatch.any(patterns, e.type)) { this.#queue(e, sub, now); queued++; }
         if (batch.length < EventService.REPLAY_BATCH) break;
-        cursor = batch[batch.length - 1].created_at;
-        if (cursor === from) break; // ponytail: a window with 1 000+ events in the same millisecond stops here
+        afterSeq = batch[batch.length - 1].seq;
       }
       return { queued };
     });

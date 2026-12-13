@@ -61,7 +61,7 @@ While paused (or automatically `disabled`, see [disable](disable.md)):
 - deliveries already queued or retrying wait; they go out on resume;
 - resuming resets the failure counter. To catch up on what was missed, [replay](replay.md) the window.
 
-`PATCH` also takes `name`, `description`, `url`, `events`, `headers`; each is validated like on create.
+`PATCH` also takes `name`, `description`, `url`, `events`, `headers`; each is validated like on create. A new `url` resets `consecutiveFailures` to 0: the failures of the old receiver do not count toward disabling the new one.
 
 ## Delete
 

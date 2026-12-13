@@ -130,7 +130,12 @@ export class Worker {
     if (free <= 0) return 0;
     const claimed = this.deliveries.claim(now, free, this.options.leaseMs, this.options.subscriptionConcurrencyMax);
     for (const d of claimed) {
-      const p = this.#execute(d).finally(() => this.inFlight.delete(p));
+      // A failure after the call (a busy database while recording the outcome) is logged here and
+      // never escapes: an unhandled rejection would take the whole process down through Lifecycle.
+      // The delivery keeps its lease and is reclaimed as "lease expired" once it runs out.
+      const p = this.#execute(d)
+        .catch((err) => this.log.error({ err, delivery: d.id, subscription: d.subscription_id }, 'delivery outcome could not be recorded; the lease will expire and the delivery be reclaimed'))
+        .finally(() => this.inFlight.delete(p));
       this.inFlight.add(p);
     }
     return claimed.length;
@@ -156,8 +161,12 @@ export class Worker {
     const startedAt = this.now();
     const ownerToken = /** @type {string} */ (d.owner_token);
     const heartbeat = setInterval(() => {
-      const ok = this.deliveries.heartbeat(d.id, ownerToken, this.now(), this.options.leaseMs);
-      if (!ok) this.log.warn({ delivery: d.id, subscription: d.subscription_id }, 'heartbeat found the lease already reassigned; ownership lost mid-call');
+      try {
+        const ok = this.deliveries.heartbeat(d.id, ownerToken, this.now(), this.options.leaseMs);
+        if (!ok) this.log.warn({ delivery: d.id, subscription: d.subscription_id }, 'heartbeat found the lease already reassigned; ownership lost mid-call');
+      } catch (err) {
+        this.log.warn({ err, delivery: d.id }, 'heartbeat failed; retried at the next beat');
+      }
     }, this.options.heartbeatMs).unref();
     try {
       const sub = this.subscriptions.get(d.subscription_id);
@@ -224,7 +233,9 @@ export class Worker {
     if (sub) {
       const failures = status === 'succeeded' ? 0 : sub.consecutive_failures + 1;
       const disable = status === 'failed' && sub.status === 'active' && failures >= this.options.disableAfterFailures;
-      this.subscriptions.recordOutcome(sub.id, { at: now, status, consecutiveFailures: failures, subscriptionStatus: disable ? 'disabled' : sub.status });
+      // The status is decided in SQL against the row as it is now, not as it was read above: an operator's
+      // concurrent pause (`enabled: false`) must not be overwritten back to active by a finishing delivery.
+      this.subscriptions.recordOutcome(sub.id, { at: now, status, consecutiveFailures: failures, disable });
       if (disable) {
         this.counters.disabled++;
         this.log.error({ subscription: sub.id, name: sub.name, failures }, 'subscription disabled after consecutive failed deliveries');

@@ -96,7 +96,7 @@ Errors are JSON: `{ "error": { "code", "message", "details?" } }`.
 | GET | `/v1/stats` | read | Subscriptions by status, events, deliveries by status (all time, 24 h), backlog, top failures, worker. |
 | GET | `/metrics` | read | Prometheus text. |
 
-Error codes: `SUBSCRIPTION_NOT_FOUND`, `SUBSCRIPTION_EXISTS`, `EVENT_NOT_FOUND`, `DELIVERY_NOT_FOUND`, `DELIVERY_NOT_CANCELLABLE`, `INVALID_URL`, `INVALID_PATTERN`, `INVALID_HEADER`, `INVALID_EVENT_TYPE`, `INVALID_RANGE`, `EVENT_TOO_LARGE`, `VALIDATION_FAILED`, `INVALID_JSON`, `UNAUTHORIZED`, `FORBIDDEN`, `RATE_LIMITED`.
+Error codes: `SUBSCRIPTION_NOT_FOUND`, `SUBSCRIPTION_EXISTS`, `EVENT_NOT_FOUND`, `DELIVERY_NOT_FOUND`, `DELIVERY_NOT_CANCELLABLE`, `INVALID_URL`, `INVALID_PATTERN`, `INVALID_HEADER`, `INVALID_EVENT_TYPE`, `INVALID_RANGE`, `INVALID_IDEMPOTENCY_KEY`, `EVENT_TOO_LARGE`, `VALIDATION_FAILED`, `INVALID_JSON`, `UNAUTHORIZED`, `FORBIDDEN`, `RATE_LIMITED`.
 
 ### Publish from a backend
 
@@ -145,7 +145,7 @@ Class-based; dependencies are injected through constructors, `src/application.js
 | `EventMatch`, `WebhookError` | `src/domain/` | Type and pattern rules, errors |
 | `SecretBox` | `src/crypto/secret-box.js` | AES-256-GCM sealing of secrets at rest |
 | `NetGuard`, `Signer`, `HttpCaller` | `src/net/` | SSRF guard, HMAC signatures, the outbound call |
-| `Worker` | `src/worker.js` | Delivery loop, concurrency, retry schedule, auto-disable, recovery, retention |
+| `Worker` | `src/worker.js` | Delivery loop, concurrency, retry schedule, auto-disable (never overriding an operator's concurrent pause), recovery, retention; an outcome that cannot be recorded is logged and reclaimed by lease expiry, never a process crash |
 | `WebhookApi`, `ApiKeyAuth`, `Schemas`, `Views` | `src/http/` | Fastify routes, roles, shapes |
 
 ## Out of scope by design
