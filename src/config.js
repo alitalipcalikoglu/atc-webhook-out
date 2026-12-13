@@ -28,6 +28,7 @@ export class Config {
     this.trustProxy = v.trustProxy;
     this.tls = v.tls;
     this.audit = v.audit;
+    this.auditDrainMs = v.auditDrainMs;
     this.bodyLimit = v.bodyLimit;
     this.dbPath = v.dbPath;
     this.dbBackupDir = v.dbBackupDir;
@@ -58,8 +59,8 @@ export class Config {
   /** Bound on `Worker#stop()`'s own wait for in-flight deliveries. */
   get drainMs() { return this.externalCallCeilingMs + Config.DRAIN_MARGIN_MS; }
 
-  /** Process-wide force-exit backstop; strictly greater than {@link drainMs}. */
-  get forceExitMs() { return this.externalCallCeilingMs + Config.FORCE_EXIT_MARGIN_MS; }
+  /** Process-wide force-exit backstop; strictly greater than {@link drainMs} plus the audit drain budget (`AUDIT_DRAIN_MS`). */
+  get forceExitMs() { return this.externalCallCeilingMs + this.auditDrainMs + Config.FORCE_EXIT_MARGIN_MS; }
 
   /**
    * @param {NodeJS.ProcessEnv} [env]
@@ -93,6 +94,7 @@ export class Config {
       trustProxy: r.boolean('TRUST_PROXY', false),
       tls: certPath ? { certPath, keyPath } : null,
       audit: parseAudit(r),
+      auditDrainMs: r.duration('AUDIT_DRAIN_MS', 5_000, { min: 0, max: 60_000 }),
       bodyLimit: r.integer('BODY_LIMIT', 65_536, { min: 1_024 }),
       dbPath: r.optional('DB_PATH') || './data/webhook-out.db',
       dbBackupDir: r.optional('DB_BACKUP_DIR') || undefined,

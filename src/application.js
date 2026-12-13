@@ -106,6 +106,7 @@ export class Application {
     if (this.worker) steps.push(() => /** @type {Worker} */ (this.worker).stopClaiming());
     if (this.app) steps.push(() => this.app?.close());
     if (this.worker) steps.push(() => /** @type {Worker} */ (this.worker).stop());
+    steps.push(async () => { const left = await this.audit.drain({ timeoutMs: config.auditDrainMs }); if (left.pending) log.warn(left, 'audit backlog not delivered within AUDIT_DRAIN_MS; the remaining events are lost'); });
     steps.push(() => this.audit.close());
     steps.push(() => this.db.close());
 

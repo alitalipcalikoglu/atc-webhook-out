@@ -45,7 +45,8 @@ test('Config: externalCallCeilingMs < drainMs < forceExitMs across the whole DEL
     const c = Config.fromEnv(testEnv({ DELIVERY_TIMEOUT_MS: String(deliveryTimeoutMs) }));
     assert.equal(c.externalCallCeilingMs, deliveryTimeoutMs);
     assert.equal(c.drainMs, deliveryTimeoutMs + 5_000);
-    assert.equal(c.forceExitMs, deliveryTimeoutMs + 10_000);
+    assert.equal(c.forceExitMs, deliveryTimeoutMs + c.auditDrainMs + 10_000);
+    assert.equal(c.auditDrainMs, 5_000);
     assert.ok(c.externalCallCeilingMs < c.drainMs && c.drainMs < c.forceExitMs);
   }
 });

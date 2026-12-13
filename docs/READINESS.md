@@ -100,29 +100,31 @@ fixed this order — see below for what it was and why):
    `AbortController` so the loser doesn't leak a timer. On timeout it logs `'drain timed out;
    continuing shutdown with deliveries still in flight'` and moves straight to the remaining steps
    instead of hanging forever.
-4. `await audit.close()` — stops the audit flush timer and flushes whatever is still buffered,
-   including its own retry loop (see Retry policy).
+4. `await audit.drain({ timeoutMs: AUDIT_DRAIN_MS })` then `await audit.close()` — the drain stops the
+   audit flush timer and keeps delivering with the normal backoff until the buffer is empty or the
+   budget (default 5 000 ms) is spent; close then makes one last request per pending batch, no
+   backoff, and what still fails is lost and logged once.
 5. `db.close()`.
 
 **Before Stage 6** step 4 (audit flush) was step 2, running *before* the worker drained — see
 `atc-scheduler`'s identical fix for the general reasoning. The fix is purely a reordering.
 
-A force-exit timer is armed before any of this: `setTimeout(() => { log.error(...); process.exit(1); }, config.deliveryTimeoutMs + 10_000).unref()`. With the default `DELIVERY_TIMEOUT_MS=15000` that is
-**25 s**. `atc-webhook-out/ecosystem.config.cjs` sets PM2's `kill_timeout: 150000` (150 s, Stage 6 —
-was 40 s). `DELIVERY_TIMEOUT_MS` is bounded at `max: 120_000` (unchanged by Stage 6, it already had
-this ceiling), so the worst-case force-exit timer is `120_000 + 10_000 = 130_000` ms — comfortably
-under the new 150 s `kill_timeout` regardless of how `DELIVERY_TIMEOUT_MS` is configured within its
-validated range, closing the previously-real misconfiguration this section used to describe (raising
+A force-exit timer is armed before any of this: `setTimeout(() => { log.error(...); process.exit(1); }, config.deliveryTimeoutMs + config.auditDrainMs + 10_000).unref()`. With the defaults `DELIVERY_TIMEOUT_MS=15000`
+and `AUDIT_DRAIN_MS=5000` that is **30 s** (`test/shutdown.test.js` checks it against PM2).
+`atc-webhook-out/ecosystem.config.cjs` sets PM2's `kill_timeout: 210000` (210 s; 150 s before 1.35, 40 s
+before Stage 6). `DELIVERY_TIMEOUT_MS` is bounded at `max: 120_000` and `AUDIT_DRAIN_MS` at `max: 60_000`,
+so the worst-case force-exit timer is `120_000 + 60_000 + 10_000 = 190_000` ms — under the 210 s
+`kill_timeout` regardless of how either is configured within its validated range, closing the previously-real misconfiguration this section used to describe (raising
 `DELIVERY_TIMEOUT_MS` toward its own max used to push the force-exit timer past the old, static
 40 s `kill_timeout`).
 
 The five numbers that matter for shutdown, and why `drainMs < forceExitMs` by design (a 5 s margin):
 worker drain timeout (`drainMs = deliveryTimeoutMs + 5_000`) fires first and lets audit-flush/db-close
-still run; the outer force-exit timer (`deliveryTimeoutMs + 10_000`) is the hard backstop that calls
+still run; the outer force-exit timer (`deliveryTimeoutMs + auditDrainMs + 10_000`) is the hard backstop that calls
 `process.exit(1)` if even those remaining steps hang; `DELIVERY_TIMEOUT_MS` is the external call's own
 timeout (what bounds one delivery attempt); `HEARTBEAT_MS` is how often an in-flight delivery renews
 its lease; `LEASE_MS` is the lease TTL a stalled/crashed worker's claim expires after, for another
-worker to reclaim. PM2's `kill_timeout` (150 s) sits above all of them so PM2 never SIGKILLs before
+worker to reclaim. PM2's `kill_timeout` (210 s) sits above all of them so PM2 never SIGKILLs before
 the app's own force-exit timer has a chance to run.
 
 Audit's own flush retry loop (up to 6 attempts with backoff, cumulative sleeps of roughly
@@ -503,9 +505,10 @@ subscriber sets and separate databases.
   make the *process itself* exit via the force-exit timer rather than the clean path, but the
   deliveries are safely finished (or cleanly not-yet-claimed) by that point either way.
 - **`DELIVERY_TIMEOUT_MS` raised without touching `kill_timeout`.** Fixed in Stage 6: `kill_timeout`
-  is now `150000` (was a static `40000`), derived from `DELIVERY_TIMEOUT_MS`'s own validated ceiling
-  (`max: 120_000`) plus the force-exit margin plus headroom — see Graceful shutdown. Any value
-  `DELIVERY_TIMEOUT_MS` can validly take now keeps the force-exit timer safely under `kill_timeout`.
+  is now `210000` (was a static `40000`, then `150000`), derived from the validated ceilings of
+  `DELIVERY_TIMEOUT_MS` (`max: 120_000`) and `AUDIT_DRAIN_MS` (`max: 60_000`) plus the force-exit margin
+  plus headroom — see Graceful shutdown. Any values they can validly take keep the force-exit timer
+  safely under `kill_timeout`.
 - **Killed without any graceful shutdown (SIGKILL, power loss).** Deliveries left `running` in
   SQLite are no longer left until the next restart: since Stage 6, the in-loop `#reclaimStale()`
   sweep (not only `Worker#recover()` at startup) reclaims any row whose lease has expired — at most

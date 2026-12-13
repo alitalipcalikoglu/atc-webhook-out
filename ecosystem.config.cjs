@@ -4,13 +4,13 @@
 // Environment comes from ./.env via Node's --env-file, so secrets never sit in this file.
 const path = require('node:path');
 
-// kill_timeout must safely exceed the internal force-exit timer (`DELIVERY_TIMEOUT_MS + 10s`,
-// application.js), which is itself bounded by DELIVERY_TIMEOUT_MS's own config-validation ceiling
-// (120_000ms, config.js) — this file is loaded by PM2 with plain require(), before .env is ever
-// read, so it cannot see the operator's actual DELIVERY_TIMEOUT_MS; it has to assume the worst
-// case that config validation still allows. 150_000 = 120_000 + 10_000 (the force-exit margin) +
-// 20_000 (drain/flush/close headroom on top of the force-exit timer itself).
-const KILL_TIMEOUT_MS = 150_000;
+// kill_timeout must safely exceed the internal force-exit timer (`DELIVERY_TIMEOUT_MS + AUDIT_DRAIN_MS + 10s`,
+// config.js forceExitMs), which is itself bounded by the config-validation ceilings of DELIVERY_TIMEOUT_MS
+// (120_000 ms) and AUDIT_DRAIN_MS (60_000 ms) — this file is loaded by PM2 with plain require(), before
+// .env is ever read, so it cannot see the operator's actual values; it has to assume the worst case
+// that config validation still allows. 210_000 = 120_000 + 60_000 + 10_000 (the force-exit margin)
+// + 20_000 (close headroom on top of the force-exit timer itself). Default .env: 15_000 + 5_000 + 10_000 = 30_000.
+const KILL_TIMEOUT_MS = 210_000;
 
 module.exports = {
   apps: [

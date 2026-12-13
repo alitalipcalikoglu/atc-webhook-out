@@ -120,6 +120,8 @@ Scenario walkthroughs for every feature live in [examples/](examples/README.md),
 
 All settings come from environment variables and are validated at startup. See [.env.example](.env.example). Required: `WEBHOOK_API_KEYS`, `SECRETS_KEY`.
 
+Shutdown budget: `AUDIT_DRAIN_MS` (default `5000`, at most `60000`; `30s` and the other duration forms are accepted) is how long the audit backlog may keep being delivered after the worker has drained. The force-exit budget is `DELIVERY_TIMEOUT_MS` + `AUDIT_DRAIN_MS` + 10 000 (30 000 ms by default); PM2's `kill_timeout` in `ecosystem.config.cjs` is 210 000 ms, the largest value the validated ranges allow plus headroom. See [docs/READINESS.md](docs/READINESS.md).
+
 ## Breaking changes
 
 - **1.34: signatures bind method and path.** `X-Webhook-Signature` tags are now `v2 = HMAC-SHA256(secret, "<t>.POST\n<path?query>\n<body>")` instead of `v1` over the body alone, so a signature captured on one receiver path cannot be replayed against another within the 300 s window. Receivers must include `POST` and the request path with its query string when verifying, see [examples/receiving.md](examples/receiving.md); a receiver still checking `v1` rejects every delivery until it is updated. Subscription secrets and the rotation grace are unchanged (two `v2` values during a rotation).
