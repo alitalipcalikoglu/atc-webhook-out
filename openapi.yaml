@@ -1300,7 +1300,7 @@ components:
           type: [integer, 'null']
           minimum: 1000
           maximum: 120000
-          description: "Per-attempt timeout for this receiver; null = the server's `DELIVERY_TIMEOUT_MS`. Capped by `MAX_DELIVERY_TIMEOUT_MS` (`INVALID_TIMEOUT`)."
+          description: "Per-attempt timeout for this receiver, address lookup included; null = the server's `DELIVERY_TIMEOUT_MS`. Capped by `MAX_DELIVERY_TIMEOUT_MS` (`INVALID_TIMEOUT`)."
         filter:
           $ref: '#/components/schemas/Filter'
         maxPerSecond:
@@ -1344,7 +1344,7 @@ components:
           type: [integer, 'null']
           minimum: 1000
           maximum: 120000
-          description: "Per-attempt timeout for this receiver; null = the server's `DELIVERY_TIMEOUT_MS`. Capped by `MAX_DELIVERY_TIMEOUT_MS` (`INVALID_TIMEOUT`)."
+          description: "Per-attempt timeout for this receiver, address lookup included; null = the server's `DELIVERY_TIMEOUT_MS`. Capped by `MAX_DELIVERY_TIMEOUT_MS` (`INVALID_TIMEOUT`)."
         filter:
           $ref: '#/components/schemas/Filter'
         maxPerSecond:

@@ -34,6 +34,9 @@ Changing the credential with `PATCH` also drops the cached token.
 The token request obeys the same outbound rules as deliveries (`TARGET_ALLOW_HTTP`,
 `TARGET_ALLOWED_HOSTS`, no private addresses; `400 INVALID_AUTH` otherwise) and runs inside the
 attempt's time budget: at most `min(10 s, timeoutMs / 2)`, the receiver gets what is left.
+The token budget includes the token host's address lookup: a DNS resolver that does not answer in
+time fails the attempt as a retryable token error (`oauth2 token request failed: … resolving the
+address`) without sending the client secret; a token URL refused by the outbound rules is permanent.
 
 ## Bearer and basic
 
