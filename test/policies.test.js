@@ -168,12 +168,18 @@ test('API: bulk redeliver is paged by seq, filters by type, skips settled or act
   let res = await app.inject({ method: 'POST', url: `/v1/subscriptions/${sub.id}/redeliver`, headers: bearer(WRITE_KEY), payload: { since, limit: 2 } });
   assert.equal(res.statusCode, 202, res.body);
   let page = json(res);
-  assert.deepEqual([page.scanned, page.queued, page.skipped, typeof page.nextCursor], [2, 2, 0, 'number']);
+  assert.deepEqual([page.scanned, page.queued, page.skipped, typeof page.nextCursor], [2, 2, 0, 'string']);
   res = await app.inject({ method: 'POST', url: `/v1/subscriptions/${sub.id}/redeliver`, headers: bearer(WRITE_KEY), payload: { since, limit: 2, cursor: page.nextCursor } });
   page = json(res);
-  assert.deepEqual([page.scanned, page.queued, page.skipped, typeof page.nextCursor], [2, 2, 0, 'number'], 'second page: the shipped event and the late event');
+  assert.deepEqual([page.scanned, page.queued, page.skipped, typeof page.nextCursor], [2, 2, 0, 'string'], 'second page: the shipped event and the late event');
   res = await app.inject({ method: 'POST', url: `/v1/subscriptions/${sub.id}/redeliver`, headers: bearer(WRITE_KEY), payload: { since, limit: 2, cursor: page.nextCursor } });
   assert.deepEqual([json(res).scanned, json(res).nextCursor], [0, null], 'a short page ends the window');
+  // Regression: the redeliver cursor is the core opaque cursor; the old integer form, garbage and wrong shapes are refused.
+  assert.equal((await app.inject({ method: 'POST', url: `/v1/subscriptions/${sub.id}/redeliver`, headers: bearer(WRITE_KEY), payload: { since, cursor: 3 } })).statusCode, 400, 'integer cursor');
+  for (const bad of ['3', 'garbage', Buffer.from('{"seq":0}').toString('base64url'), Buffer.from('{"id":3}').toString('base64url')]) {
+    const r = await app.inject({ method: 'POST', url: `/v1/subscriptions/${sub.id}/redeliver`, headers: bearer(WRITE_KEY), payload: { since, cursor: bad } });
+    assert.deepEqual([r.statusCode, r.json().error.code], [400, 'INVALID_CURSOR'], bad);
+  }
   assert.equal(deliveries.list({ subscriptionId: sub.id, status: 'pending' }, { limit: 10 }).length, 4);
   res = await app.inject({ method: 'POST', url: `/v1/subscriptions/${sub.id}/redeliver`, headers: bearer(WRITE_KEY), payload: { since } });
   assert.deepEqual([json(res).queued, json(res).skipped], [0, 4], 'idempotent: pending pairs are skipped');

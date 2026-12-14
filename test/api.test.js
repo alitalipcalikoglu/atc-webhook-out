@@ -58,8 +58,22 @@ test('API: subscription lifecycle, secret shown once, rotate, list filters, vali
   assert.deepEqual(json(await app.inject({ url: '/v1/subscriptions?event=order.paid', headers: bearer(READ_KEY) })).items.map((/** @type {any} */ s) => s.name), ['kargocu-a']);
   assert.deepEqual(json(await app.inject({ url: '/v1/subscriptions?q=acc', headers: bearer(READ_KEY) })).items.map((/** @type {any} */ s) => s.name), ['muhasebe']);
   list = json(await app.inject({ url: '/v1/subscriptions?limit=1', headers: bearer(READ_KEY) }));
-  assert.equal(list.nextCursor, 'kargocu-a');
+  assert.equal(typeof list.nextCursor, 'string');
   assert.deepEqual(json(await app.inject({ url: `/v1/subscriptions?limit=1&cursor=${list.nextCursor}`, headers: bearer(READ_KEY) })).nextCursor, null);
+  // Regression: every list cursor is the core opaque cursor; garbage, wrong-shape and the old raw forms are 400 INVALID_CURSOR.
+  const enc = (/** @type {unknown} */ v) => Buffer.from(JSON.stringify(v)).toString('base64url');
+  const cases = {
+    '/v1/subscriptions': ['kargocu-a', 'a b', enc({ name: 'Not A Name' }), enc({ seq: 1 })],
+    '/v1/events': ['12', enc({ seq: 0 }), enc({ id: 3 })],
+    '/v1/deliveries': ['7', 'garbage', enc({ id: '7' }), enc([1])],
+    [`/v1/subscriptions/${sub.id}/deliveries`]: ['7', enc({ seq: 7 })],
+  };
+  for (const [url, bads] of Object.entries(cases)) {
+    for (const bad of bads) {
+      const r = await app.inject({ url: `${url}?cursor=${encodeURIComponent(bad)}`, headers: bearer(READ_KEY) });
+      assert.deepEqual([r.statusCode, r.json().error.code], [400, 'INVALID_CURSOR'], `${url} ${bad}`);
+    }
+  }
 
   res = await app.inject({ method: 'PATCH', url: `/v1/subscriptions/${sub.id}`, headers: bearer(WRITE_KEY), payload: { enabled: false, events: ['order.paid'] } });
   assert.deepEqual([json(res).subscription.status, json(res).subscription.events], ['paused', ['order.paid']]);

@@ -5,7 +5,8 @@ export class Schemas {
   static subId = { type: 'string', pattern: Ids.pattern('sub') };
   static evtId = { type: 'string', pattern: Ids.pattern('evt') };
   static dlvId = { type: 'string', pattern: Ids.pattern('dlv') };
-  static intId = { type: 'string', pattern: '^[1-9][0-9]{0,15}$' };
+  /** Opaque list cursor (core `Cursor`); its content is checked when it is decoded. */
+  static cursor = { type: 'string', minLength: 1, maxLength: 512 };
   static description = { type: 'string', maxLength: 500 };
   static url = { type: 'string', minLength: 8, maxLength: 2048 };
   static events = { type: 'array', minItems: 1, maxItems: 100, items: { type: 'string', minLength: 1, maxLength: 120 } };
@@ -41,14 +42,14 @@ export class Schemas {
   static createSubscription = Schemas.body(['name', 'url', 'events'], { name: Schemas.name, url: Schemas.url, events: Schemas.events, description: Schemas.description, headers: Schemas.headers, enabled: { type: 'boolean' }, ordered: { type: 'boolean' }, ...Schemas.policies });
   static patchSubscription = { type: 'object', additionalProperties: false, minProperties: 1, properties: { name: Schemas.name, url: Schemas.url, events: Schemas.events, description: Schemas.description, headers: Schemas.headers, enabled: { type: 'boolean' }, ordered: { type: 'boolean' }, ...Schemas.policies } };
   static replay = Schemas.body(['from'], { from: Schemas.iso, to: Schemas.iso });
-  static redeliver = Schemas.body(['since'], { since: Schemas.iso, until: Schemas.iso, types: { type: 'array', minItems: 1, maxItems: 50, items: Schemas.eventType }, limit: { type: 'integer', minimum: 1, maximum: 1000 }, cursor: { type: 'integer', minimum: 0 } });
+  static redeliver = Schemas.body(['since'], { since: Schemas.iso, until: Schemas.iso, types: { type: 'array', minItems: 1, maxItems: 50, items: Schemas.eventType }, limit: { type: 'integer', minimum: 1, maximum: 1000 }, cursor: Schemas.cursor });
   static publish = Schemas.body(['type'], { type: Schemas.eventType, data: {} });
 
   static subParams = { type: 'object', properties: { id: Schemas.subId }, required: ['id'] };
   static evtParams = { type: 'object', properties: { id: Schemas.evtId }, required: ['id'] };
   static idParams = { type: 'object', properties: { id: Schemas.dlvId }, required: ['id'] };
 
-  static subscriptionsQuery = { type: 'object', additionalProperties: false, properties: { q: { type: 'string', minLength: 1, maxLength: 120 }, status: Schemas.status, event: { type: 'string', minLength: 1, maxLength: 120 }, limit: Schemas.limit, cursor: Schemas.name } };
-  static eventsQuery = { type: 'object', additionalProperties: false, properties: { type: Schemas.eventType, limit: Schemas.limit, cursor: Schemas.intId } };
-  static deliveriesQuery = { type: 'object', additionalProperties: false, properties: { status: Schemas.deliveryStatus, subscription: Schemas.subId, event: Schemas.evtId, limit: Schemas.limit, cursor: Schemas.intId } };
+  static subscriptionsQuery = { type: 'object', additionalProperties: false, properties: { q: { type: 'string', minLength: 1, maxLength: 120 }, status: Schemas.status, event: { type: 'string', minLength: 1, maxLength: 120 }, limit: Schemas.limit, cursor: Schemas.cursor } };
+  static eventsQuery = { type: 'object', additionalProperties: false, properties: { type: Schemas.eventType, limit: Schemas.limit, cursor: Schemas.cursor } };
+  static deliveriesQuery = { type: 'object', additionalProperties: false, properties: { status: Schemas.deliveryStatus, subscription: Schemas.subId, event: Schemas.evtId, limit: Schemas.limit, cursor: Schemas.cursor } };
 }

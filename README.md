@@ -46,7 +46,7 @@ npm run typecheck
 
 ## Ordering and per-subscription concurrency
 
-`ordered: true` on a subscription (default `false`, backward compatible) makes its deliveries
+`ordered: true` on a subscription (default `false`) makes its deliveries
 **best-effort ordered**: the worker never claims a later delivery for that subscription while an
 earlier one (by creation order — `deliveries.id`, a stable, collision-free autoincrement sequence,
 not a timestamp) is still `pending`, `running` or `retrying`. This holds even while the earlier
@@ -111,7 +111,7 @@ curl -s -X POST http://localhost:3009/v1/events \
 ## Conventions
 
 - Ids use the platform's one format: subscriptions `sub_…`, events `evt_…`, deliveries `dlv_…` (`<prefix>_<time><random>`; the delivery id is also the `x-webhook-delivery` header).
-- Lists answer `{ items, nextCursor }`; pass `nextCursor` back as `cursor`.
+- Lists answer `{ items, nextCursor }`; pass `nextCursor` back as `cursor`. Cursors are opaque (bulk redeliver's too); one the route did not issue is `400 INVALID_CURSOR`.
 - `POST /v1/events` deduplicates by the `Idempotency-Key` header for as long as the event is kept. Test, replay, redeliver (single and bulk) and cancel honour `Idempotency-Key` with the platform's 24 h replay (per API key and caller). Subscription create and rotate answer with the signing secret and never replay.
 
 ## Examples
@@ -155,7 +155,7 @@ Class-based; dependencies are injected through constructors, `src/application.js
 | `EventService` | `src/domain/event-service.js` | Publish and fan-out, idempotency, test, replay, redeliver, cancel |
 | `EventMatch`, `FilterMatch`, `WebhookError` | `src/domain/` | Type and pattern rules, payload filter rules, errors |
 | `SecretBox` | `src/crypto/secret-box.js` | AES-256-GCM sealing of secrets at rest |
-| `NetGuard`, `Signer`, `HttpCaller`, `AuthProvider` | `src/net/` | SSRF guard, HMAC signatures, the outbound call, receiver credentials (OAuth token cache) |
+| `NetGuard`, `HttpCaller`, `AuthProvider` | `src/net/` | SSRF guard, the outbound call and its HMAC signature (core `Signer`), receiver credentials (OAuth token cache) |
 | `Worker` | `src/worker.js` | Delivery loop, concurrency, retry schedule or per-subscription policy, per-subscription token buckets (`maxPerSecond`), credential header and one OAuth refresh on 401, auto-disable (never overriding an operator's concurrent pause), recovery, retention; an outcome that cannot be recorded is logged and reclaimed by lease expiry, never a process crash |
 | `WebhookApi`, `ApiKeyAuth`, `Schemas`, `Views` | `src/http/` | Fastify routes, roles, shapes |
 

@@ -299,10 +299,7 @@ paths:
         - name: limit
           in: query
           schema: { $ref: '#/components/schemas/Limit' }
-        - name: cursor
-          in: query
-          schema: { type: string, pattern: '^[a-z0-9]+([.\-_][a-z0-9]+)*$', maxLength: 80 }
-          description: Opaque keyset cursor; pass back the previous page's `nextCursor` (a subscription name).
+        - $ref: '#/components/parameters/Cursor'
       responses:
         '200':
           description: OK
@@ -319,7 +316,7 @@ paths:
                   nextCursor:
                     type: [string, 'null']
         '400':
-          $ref: '#/components/responses/ValidationFailed'
+          $ref: '#/components/responses/ListBadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -556,7 +553,7 @@ paths:
         duplicates a successful or in-progress delivery.
 
         Paged by event `seq`: at most `limit` events (default 200, max 1000) are scanned per call,
-        `nextCursor` is the `seq` to pass as `cursor` for the next page, `null` once the window is
+        `nextCursor` is the opaque value to pass as `cursor` for the next page, `null` once the window is
         exhausted. `types` narrows the window to exact event types. `until` defaults to now.
       tags: [subscriptions]
       x-stack-visibility: authenticated
@@ -594,9 +591,10 @@ paths:
                   maximum: 1000
                   default: 200
                 cursor:
-                  type: integer
-                  minimum: 0
-                  description: "`nextCursor` of the previous page; 0 or absent starts at the beginning of the window."
+                  type: string
+                  minLength: 1
+                  maxLength: 512
+                  description: "Opaque `nextCursor` of the previous page; absent starts at the beginning of the window."
       responses:
         '202':
           description: Accepted; the page has been scanned and its deliveries queued.
@@ -618,14 +616,15 @@ paths:
                     minimum: 0
                     description: Wanted events that already have a succeeded or active delivery.
                   nextCursor:
-                    type: [integer, 'null']
+                    type: [string, 'null']
+                    description: Opaque; pass it back as `cursor`. `null` once the window is exhausted.
               example:
                 scanned: 200
                 queued: 17
                 skipped: 183
-                nextCursor: 4821
+                nextCursor: eyJzZXEiOjQ4MjF9
         '400':
-          description: "`VALIDATION_FAILED` (shape), `INVALID_RANGE` (`since`/`until` fails `Date.parse`, or `until` is not after `since`), `INVALID_EVENT_TYPE` (a `types` entry)."
+          description: "`VALIDATION_FAILED` (shape), `INVALID_RANGE` (`since`/`until` fails `Date.parse`, or `until` is not after `since`), `INVALID_EVENT_TYPE` (a `types` entry), `INVALID_CURSOR` (a `cursor` this route did not issue)."
           content:
             application/json:
               schema:
@@ -734,10 +733,7 @@ paths:
         - name: limit
           in: query
           schema: { $ref: '#/components/schemas/Limit' }
-        - name: cursor
-          in: query
-          schema: { $ref: '#/components/schemas/IntIdString' }
-          description: Opaque `nextCursor` from the previous page.
+        - $ref: '#/components/parameters/Cursor'
         - name: subscription
           in: query
           schema: { $ref: '#/components/schemas/SubscriptionId' }
@@ -752,7 +748,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/DeliveryListResponse'
         '400':
-          $ref: '#/components/responses/ValidationFailed'
+          $ref: '#/components/responses/ListBadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -864,10 +860,7 @@ paths:
         - name: limit
           in: query
           schema: { $ref: '#/components/schemas/Limit' }
-        - name: cursor
-          in: query
-          schema: { $ref: '#/components/schemas/IntIdString' }
-          description: Opaque `nextCursor` from the previous page.
+        - $ref: '#/components/parameters/Cursor'
       responses:
         '200':
           description: OK
@@ -884,7 +877,7 @@ paths:
                   nextCursor:
                     type: [string, 'null']
         '400':
-          $ref: '#/components/responses/ValidationFailed'
+          $ref: '#/components/responses/ListBadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -990,10 +983,7 @@ paths:
         - name: limit
           in: query
           schema: { $ref: '#/components/schemas/Limit' }
-        - name: cursor
-          in: query
-          schema: { $ref: '#/components/schemas/IntIdString' }
-          description: Opaque `nextCursor` from the previous page.
+        - $ref: '#/components/parameters/Cursor'
       responses:
         '200':
           description: OK
@@ -1002,7 +992,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/DeliveryListResponse'
         '400':
-          $ref: '#/components/responses/ValidationFailed'
+          $ref: '#/components/responses/ListBadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -1151,6 +1141,12 @@ paths:
 
 components:
   parameters:
+    Cursor:
+      name: cursor
+      in: query
+      required: false
+      schema: { type: string, minLength: 1, maxLength: 512 }
+      description: Opaque `nextCursor` from the previous page of the same list; anything else is `400 INVALID_CURSOR`.
     IdempotencyKeyHeader:
       name: Idempotency-Key
       in: header
@@ -1201,11 +1197,6 @@ components:
       type: string
       pattern: '^dlv_[0-9a-z]{6,12}[0-9a-f]{16}$'
       description: The platform's one id format; also sent to receivers as `x-webhook-delivery`.
-    IntIdString:
-      type: string
-      pattern: '^[1-9][0-9]{0,15}$'
-      description: A delivery id or event sequence number, as a decimal string (path/query parameters are always strings).
-
     Limit:
       type: string
       pattern: '^([1-9]|[1-9][0-9]|1[0-9][0-9]|200)$'
@@ -1615,7 +1606,7 @@ components:
             $ref: '#/components/schemas/Delivery'
         nextCursor:
           type: [string, 'null']
-          description: Keyset pagination cursor (a delivery id as a string) — pass as `before` to fetch the next page. `null` on the last page.
+          description: Opaque cursor; pass it as `cursor` to fetch the next page. `null` on the last page.
 
     Stats:
       type: object
@@ -1734,6 +1725,13 @@ components:
             rateLimited:
               $ref: '#/components/examples/RateLimitedEx'
 
+    ListBadRequest:
+      description: '`VALIDATION_FAILED` (malformed query) or `INVALID_CURSOR` (a `cursor` this list did not issue).'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+          example: { error: { code: INVALID_CURSOR, message: cursor is not valid } }
     ValidationFailed:
       description: '`VALIDATION_FAILED` — request failed JSON Schema validation (only reachable reason for a 400 at this route).'
       content:

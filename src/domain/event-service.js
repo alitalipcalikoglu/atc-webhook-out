@@ -1,4 +1,5 @@
 import { Ids } from '@atc-web/atc-service-core/ids';
+import { Cursor } from '@atc-web/atc-service-core/pagination';
 import { WebhookError } from './errors.js';
 import { EventMatch } from './event-match.js';
 import { FilterMatch } from './filter-match.js';
@@ -144,15 +145,17 @@ export class EventService {
    * are now pending. Paged by event `seq`: at most `limit` events are scanned per call and
    * `nextCursor` says where to continue, `null` once the window is exhausted.
    * @param {string} subscriptionId
-   * @param {{ since: number, until?: number, types?: string[], limit?: number, cursor?: number }} q
+   * @param {{ since: number, until?: number, types?: string[], limit?: number, cursor?: string }} q `cursor`: the opaque
+   *   `nextCursor` of the previous call (core `Cursor`, `{ seq }`); absent on the first call.
    */
-  redeliverBulk(subscriptionId, { since, until = this.now(), types, limit = EventService.REDELIVER_DEFAULT_LIMIT, cursor = 0 }) {
+  redeliverBulk(subscriptionId, { since, until = this.now(), types, limit = EventService.REDELIVER_DEFAULT_LIMIT, cursor }) {
     const sub = this.subscriptions.require(subscriptionId);
     if (until <= since) throw new WebhookError('INVALID_RANGE', 'until must be after since');
     const wanted = types === undefined ? null : new Set(types.map((t) => EventMatch.assertType(t)));
+    const afterSeq = cursor === undefined ? 0 : Cursor.decode(cursor, EventService.isSeqCursor).seq;
     return this.db.transaction(() => {
       const now = this.now();
-      const batch = this.events.range(since, until, limit, cursor);
+      const batch = this.events.range(since, until, limit, afterSeq);
       let queued = 0;
       let skipped = 0;
       for (const e of batch) {
@@ -161,8 +164,17 @@ export class EventService {
         this.#queue(e, sub, now);
         queued++;
       }
-      return { scanned: batch.length, queued, skipped, nextCursor: batch.length < limit ? null : batch[batch.length - 1].seq };
+      return { scanned: batch.length, queued, skipped, nextCursor: batch.length < limit ? null : Cursor.encode({ seq: batch[batch.length - 1].seq }) };
     });
+  }
+
+  /**
+   * Shape of the event-ordered opaque cursors (event list, bulk redeliver): `{ seq }` of the last event seen.
+   * @param {Record<string, unknown>} p
+   * @returns {p is { seq: number }}
+   */
+  static isSeqCursor(p) {
+    return Number.isSafeInteger(p.seq) && /** @type {number} */ (p.seq) > 0;
   }
 
   /**

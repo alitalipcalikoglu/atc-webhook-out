@@ -1,4 +1,5 @@
 import { Ids } from '@atc-web/atc-service-core/ids';
+import { Cursor, Page } from '@atc-web/atc-service-core/pagination';
 import { SecretBox } from '../crypto/secret-box.js';
 import { WebhookError } from './errors.js';
 import { EventMatch } from './event-match.js';
@@ -118,9 +119,18 @@ export class SubscriptionService {
    * @param {{ limit: number, cursor?: string }} page
    */
   list(filter, { limit, cursor }) {
-    const rows = this.subscriptions.list(filter, { limit: limit + 1, after: cursor });
-    const items = rows.slice(0, limit);
-    return { items, nextCursor: rows.length > limit ? items[items.length - 1].name : null };
+    const after = cursor === undefined ? undefined : Cursor.decode(cursor, SubscriptionService.#isNameCursor).name;
+    const rows = this.subscriptions.list(filter, { limit: limit + 1, after });
+    return Page.of(rows, limit, (last) => ({ name: last.name }));
+  }
+
+  /**
+   * Shape of the subscription list's opaque cursor: `{ name }` of the last subscription on the page.
+   * @param {Record<string, unknown>} p
+   * @returns {p is { name: string }}
+   */
+  static #isNameCursor(p) {
+    return typeof p.name === 'string' && p.name.length <= 80 && /^[a-z0-9]+([.\-_][a-z0-9]+)*$/.test(p.name);
   }
 
   /**

@@ -4,6 +4,8 @@ import Fastify from 'fastify';
 import { AuditClient } from '@atc-web/atc-service-core/audit';
 import { createErrorHandler, jsonParser, registerInfo, registerOpenApi, registerProbes, registerRequestContext, requestOptions } from '@atc-web/atc-service-core/fastify';
 import { Idempotency } from '@atc-web/atc-service-core/idempotency';
+import { Cursor, Page } from '@atc-web/atc-service-core/pagination';
+import { EventService } from '../domain/event-service.js';
 import { WebhookError } from '../domain/errors.js';
 import { DeliveryStore } from '../store/delivery-store.js';
 import { ApiKeyAuth } from './api-key-auth.js';
@@ -183,7 +185,7 @@ export class WebhookApi {
       return reply.code(202).send(out);
     });
     api.post('/subscriptions/:id/redeliver', { config: { idempotent: true, audit: AuditClient.route('atc-webhook-out.subscription.redeliver', (r) => ({ type: 'subscription', id: /** @type {any} */ (r.params).id }), (r, b) => ({ ...(/** @type {object} */ (r.body ?? {})), queued: b?.queued, skipped: b?.skipped })) }, ...write, schema: { params: Schemas.subParams, body: Schemas.redeliver } }, async (request, reply) => {
-      const b = /** @type {{ since: string, until?: string, types?: string[], limit?: number, cursor?: number }} */ (request.body);
+      const b = /** @type {{ since: string, until?: string, types?: string[], limit?: number, cursor?: string }} */ (request.body);
       const out = this.evs.redeliverBulk(pid(request), { since: /** @type {number} */ (parseIso(b.since, 'since')), until: parseIso(b.until, 'until'), types: b.types, limit: b.limit, cursor: b.cursor });
       return reply.code(202).send(out);
     });
@@ -206,9 +208,10 @@ export class WebhookApi {
     api.get('/events', { ...read, schema: { querystring: Schemas.eventsQuery } }, async (request) => {
       const q = query(request);
       const limit = q.limit ? Number(q.limit) : 50;
-      const rows = this.events.list({ type: q.type }, { limit: limit + 1, beforeSeq: q.cursor ? Number(q.cursor) : undefined });
-      const items = rows.slice(0, limit);
-      return { items: items.map(Views.event), nextCursor: rows.length > limit ? String(items[items.length - 1].seq) : null };
+      const beforeSeq = q.cursor ? Cursor.decode(q.cursor, EventService.isSeqCursor).seq : undefined;
+      const rows = this.events.list({ type: q.type }, { limit: limit + 1, beforeSeq });
+      const { items, nextCursor } = Page.of(rows, limit, (last) => ({ seq: last.seq }));
+      return { items: items.map(Views.event), nextCursor };
     });
     api.get('/events/:id', { ...read, schema: { params: Schemas.evtParams } }, async (request) => {
       const e = this.events.require(pid(request));
@@ -228,9 +231,19 @@ export class WebhookApi {
   /** @param {Record<string, string|undefined>} q */
   #deliveries(q) {
     const limit = q.limit ? Number(q.limit) : 50;
-    const rows = this.deliveries.list({ subscriptionId: q.subscription, eventId: q.event, status: /** @type {any} */ (q.status) }, { limit: limit + 1, beforeId: q.cursor ? Number(q.cursor) : undefined });
-    const items = rows.slice(0, limit);
-    return { items: items.map(Views.delivery), nextCursor: rows.length > limit ? String(items[items.length - 1].id) : null };
+    const beforeId = q.cursor ? Cursor.decode(q.cursor, WebhookApi.#isDeliveryCursor).id : undefined;
+    const rows = this.deliveries.list({ subscriptionId: q.subscription, eventId: q.event, status: /** @type {any} */ (q.status) }, { limit: limit + 1, beforeId });
+    const { items, nextCursor } = Page.of(rows, limit, (last) => ({ id: last.id }));
+    return { items: items.map(Views.delivery), nextCursor };
+  }
+
+  /**
+   * Shape of the delivery lists' opaque cursor: `{ id }` of the last delivery on the page.
+   * @param {Record<string, unknown>} p
+   * @returns {p is { id: number }}
+   */
+  static #isDeliveryCursor(p) {
+    return Number.isSafeInteger(p.id) && /** @type {number} */ (p.id) > 0;
   }
 
   #stats() {

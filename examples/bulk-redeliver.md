@@ -19,20 +19,20 @@ wcurl -X POST $WH/v1/subscriptions/sub_9f2c…/redeliver -d '{
 ```
 
 ```json
-{ "scanned": 500, "queued": 212, "skipped": 288, "nextCursor": 48213 }
+{ "scanned": 500, "queued": 212, "skipped": 288, "nextCursor": "eyJzZXEiOjQ4MjEzfQ" }
 ```
 
 - `scanned`: events in this page of the window, wanted or not.
 - `queued`: new deliveries created, one per wanted event that had no `succeeded`, `pending`,
   `running` or `retrying` delivery to this subscription.
 - `skipped`: wanted events that already have such a delivery.
-- `nextCursor`: the event `seq` to continue from; `null` when the window is exhausted.
+- `nextCursor`: an opaque string to continue from; `null` when the window is exhausted. Pass it back unchanged: anything else is `400 INVALID_CURSOR`.
 
 Page until `nextCursor` is `null`:
 
 ```bash
 wcurl -X POST $WH/v1/subscriptions/sub_9f2c…/redeliver -d '{
-  "since": "2026-09-17T09:00:00Z", "until": "2026-09-17T10:00:00Z", "limit": 500, "cursor": 48213
+  "since": "2026-09-17T09:00:00Z", "until": "2026-09-17T10:00:00Z", "limit": 500, "cursor": "eyJzZXEiOjQ4MjEzfQ"
 }'
 ```
 

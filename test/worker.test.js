@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { Signer } from '../src/net/signer.js';
+import { Signer } from '@atc-web/atc-service-core/http';
 import { receiver, testService } from './helpers.js';
 
 const iso = (/** @type {number|null} */ t) => (t === null ? null : new Date(t).toISOString());
@@ -33,7 +33,7 @@ test('Worker: delivery carries signature, ids, custom headers and the event body
   // external — never receives platform trace/request-id headers.
   assert.equal('traceparent' in req.headers, false);
   assert.equal('x-request-id' in req.headers, false);
-  assert.ok(Signer.verify(secret, req.body, String(req.headers['x-webhook-signature']), { now: clock.now(), scope: { method: req.method, path: req.url } }), 'signature verifies with the subscriber secret against the raw body');
+  assert.ok(Signer.verify([secret], req.body, String(req.headers['x-webhook-signature']), { now: clock.now(), scope: { method: req.method, path: req.url } }), 'signature verifies with the subscriber secret against the raw body');
   assert.deepEqual(worker.counters, { succeeded: 1, failed: 0, retried: 0, disabled: 0, throttled: 0 });
 });
 
@@ -62,8 +62,8 @@ test('Worker: retry schedule, then success; rotation signs with both secrets', a
   assert.deepEqual([r.status, r.attempt, r.error, r.http_status], ['succeeded', 3, null, 200]);
   assert.deepEqual(JSON.parse(r.attempts).map((/** @type {any} */ a) => [a.n, a.httpStatus]), [[1, 503], [2, 503], [3, 200]]);
   const last = rx.received[2];
-  assert.ok(Signer.verify(rotated.secret, last.body, String(last.headers['x-webhook-signature']), { now: clock.now(), scope: { method: last.method, path: last.url } }), 'new secret');
-  assert.ok(Signer.verify(first, last.body, String(last.headers['x-webhook-signature']), { now: clock.now(), scope: { method: last.method, path: last.url } }), 'old secret still valid in the grace');
+  assert.ok(Signer.verify([rotated.secret], last.body, String(last.headers['x-webhook-signature']), { now: clock.now(), scope: { method: last.method, path: last.url } }), 'new secret');
+  assert.ok(Signer.verify([first], last.body, String(last.headers['x-webhook-signature']), { now: clock.now(), scope: { method: last.method, path: last.url } }), 'old secret still valid in the grace');
   assert.equal(subscriptions.get(sub.id)?.last_status, 'succeeded');
   assert.deepEqual(worker.counters, { succeeded: 1, failed: 0, retried: 2, disabled: 0, throttled: 0 });
 });

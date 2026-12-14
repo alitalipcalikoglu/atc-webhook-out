@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { SecretBox } from '../src/crypto/secret-box.js';
 import { WebhookError } from '../src/domain/errors.js';
 import { EventMatch } from '../src/domain/event-match.js';
-import { Signer } from '../src/net/signer.js';
+import { Signer } from '@atc-web/atc-service-core/http';
 import { SECRETS_KEY, testService } from './helpers.js';
 
 const iso = (/** @type {number|null} */ t) => (t === null ? null : new Date(t).toISOString());
@@ -41,14 +41,13 @@ test('SecretBox: seals and opens, rejects tampering; Signer: two secrets during 
   const header = Signer.sign('{"a":1}', 1_758_000_000, ['new-secret', 'old-secret'], scope);
   assert.match(header, /^t=1758000000,v2=[0-9a-f]{64},v2=[0-9a-f]{64}$/);
   const now = 1_758_000_100_000;
-  assert.ok(Signer.verify('new-secret', '{"a":1}', header, { now, scope }));
-  assert.ok(Signer.verify('old-secret', '{"a":1}', header, { now, scope }), 'receiver still on the old secret');
-  assert.ok(!Signer.verify('other', '{"a":1}', header, { now, scope }));
-  assert.ok(!Signer.verify('new-secret', '{"a":2}', header, { now, scope }), 'body mismatch');
-  assert.ok(!Signer.verify('new-secret', '{"a":1}', header, { now, scope: { method: 'POST', path: '/hooks/refunds' } }), 'a captured signature does not transfer to another path');
-  assert.ok(!Signer.verify('new-secret', '{"a":1}', header, { now: 1_758_001_000_000, scope }), 'too old');
-  assert.ok(!Signer.verify('new-secret', '{"a":1}', 'garbage', { now, scope }));
-  assert.equal(Signer.pathOf('https://hooks.example/a?b=1#x'), '/a?b=1');
+  assert.ok(Signer.verify(['new-secret'], '{"a":1}', header, { now, scope }));
+  assert.ok(Signer.verify(['old-secret'], '{"a":1}', header, { now, scope }), 'receiver still on the old secret');
+  assert.ok(!Signer.verify(['other'], '{"a":1}', header, { now, scope }));
+  assert.ok(!Signer.verify(['new-secret'], '{"a":2}', header, { now, scope }), 'body mismatch');
+  assert.ok(!Signer.verify(['new-secret'], '{"a":1}', header, { now, scope: { method: 'POST', path: '/hooks/refunds' } }), 'a captured signature does not transfer to another path');
+  assert.ok(!Signer.verify(['new-secret'], '{"a":1}', header, { now: 1_758_001_000_000, scope }), 'too old');
+  assert.ok(!Signer.verify(['new-secret'], '{"a":1}', 'garbage', { now, scope }));
 });
 
 test('SubscriptionService: create, validation, update, pause/resume, rotate, delete', () => {

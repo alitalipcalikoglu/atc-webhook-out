@@ -1,5 +1,4 @@
-import { CallError, HttpCaller as CoreHttpCaller } from '@atc-web/atc-service-core/http';
-import { Signer } from './signer.js';
+import { CallError, HttpCaller as CoreHttpCaller, Signer } from '@atc-web/atc-service-core/http';
 
 /** @typedef {import('@atc-web/atc-service-core/http').NetGuard} NetGuard */
 /** @typedef {import('../types.js').CallResult} CallResult */
@@ -11,9 +10,14 @@ export { CallError };
  * pinned address, timeout, bounded response capture. Redirects are not followed. The socket work
  * (pinned-address connect, timeout, bounded response read) is service-core's `HttpCaller.send()`;
  * the signing, headers and always-POST/JSON delivery shape below are this service's own policy.
+ *
+ * Signature: `X-Webhook-Signature: t=<unix seconds>,v2=<hex>[,v2=<hex>]`, core `Signer` over
+ * `POST`, the receiver's path and query, and the raw body. During a secret rotation the previous
+ * secret signs a second `v2` tag, so a receiver can switch at its own pace.
  */
 export class HttpCaller {
   static USER_AGENT = 'atc-webhook-out/1.0';
+  static SIGNATURE_HEADER = 'x-webhook-signature';
 
   /**
    * @param {object} opts
@@ -56,7 +60,7 @@ export class HttpCaller {
       'x-webhook-attempt': String(attempt),
       'x-webhook-subscription': subscription,
       'x-webhook-timestamp': new Date(now).toISOString(),
-      [Signer.HEADER]: Signer.sign(body, Math.floor(now / 1000), secrets, { method: 'POST', path: Signer.pathOf(vetted.url) }),
+      [HttpCaller.SIGNATURE_HEADER]: Signer.sign(body, Math.floor(now / 1000), secrets, { method: 'POST', path: `${vetted.url.pathname}${vetted.url.search}` }),
       ...(authorization === undefined ? {} : { authorization }),
     };
     return CoreHttpCaller.send(vetted, 'POST', headers, body, timeoutMs, 'receiver');
