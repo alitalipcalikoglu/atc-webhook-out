@@ -157,6 +157,7 @@ test('API: publish, fan-out, idempotency, events, deliveries, test, replay, rede
   assert.deepEqual([stats.deliveries.byStatus.succeeded, stats.deliveries.byStatus.cancelled, stats.deliveries.backlog.queued], [2, 1, 2]);
   assert.deepEqual(stats.worker.sinceStart, { succeeded: 2, failed: 0, retried: 2, disabled: 0, throttled: 0 }, 'the redelivered copy hit /fail once more');
   const metrics = await app.inject({ url: '/metrics', headers: bearer(READ_KEY) });
+  assert.match(metrics.body, /^audit_forward_refused_status 0$/m);
   assert.match(metrics.body, /webhook_subscriptions\{status="active"\} 2\n/);
   assert.match(metrics.body, /webhook_deliveries\{status="succeeded"\} 2\n/);
   assert.match(metrics.body, /webhook_backlog 2\n/);

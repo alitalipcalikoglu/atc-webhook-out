@@ -212,8 +212,8 @@ the full contract.
 
 ## Observability
 
-Every request gets a `reqId`, either generated or accepted unconditionally from an inbound
-`X-Request-Id` (`requestIdHeader: 'x-request-id'`, matching every other internal-only service on
+Every request gets a `reqId`, either generated or taken over from an inbound
+`X-Request-Id` of up to 128 characters (matching every other internal-only service on
 this platform), plus `traceId`/`spanId` from an inbound `traceparent`, trusted only when
 `TRUST_PROXY=true` (see [OBSERVABILITY.md](../atc-stack/docs/OBSERVABILITY.md)). Neither of this
 service's own outbound calls (subscriber deliveries — external, operator-configured; audit batches
@@ -222,7 +222,7 @@ database-backed counts (subscriptions, events, deliveries by status) with in-mem
 reset on restart (delivery outcomes since start, retries, disables). See
 [docs/READINESS.md](docs/READINESS.md) for the full contract.
 
-Audit forwarding is observable too: `audit_forward_enabled`, `audit_forward_events_total{result="recorded|sent|dropped|failed"}` and `audit_forward_pending`. A rising `dropped`, or a `pending` that does not drain, means audit events are being lost or delayed; alert on it.
+Audit forwarding is observable too: `audit_forward_enabled`, `audit_forward_events_total{result="recorded|sent|dropped|failed"}`, `audit_forward_pending` and `audit_forward_refused_status` (the HTTP status with which the audit service currently refuses this one, for example 401 for a wrong key; 0 = none). A rising `dropped`, a `pending` that does not drain or a non-zero `refused_status` means audit events are being lost or delayed; alert on it.
 
 ## Backup / restore
 

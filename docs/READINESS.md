@@ -190,12 +190,13 @@ bounds.
   disallowed target (private address, blocked scheme/host, credentials in URL) is **not**
   retryable and fails on the first attempt. A crash-interrupted (`running`) delivery is recovered
   once at the next start (`Worker#recover`) and counted as one failed, retryable attempt.
-- **Audit forwarding** (`AuditClient#send` in `src/net/audit-client.js`): exponential backoff with
+- **Audit forwarding** (`AuditClient` in `@atc-web/atc-service-core/audit`): exponential backoff with
   a cap, `min(30_000, 500 * 2 ** attempt)` between up to `MAX_ATTEMPTS = 6` attempts per flush
   cycle; no jitter. A batch that exhausts its attempts stays in the buffer for the next periodic
   flush (every `flushMs`, default 2 000 ms) rather than being dropped — events are only dropped
-  when the buffer overflows (`MAX_BUFFER = 5_000`, oldest dropped) or the audit service rejects
-  the batch with a non-retryable `4xx` (other than `429`).
+  when the buffer overflows (`MAX_BUFFER = 5_000`, oldest dropped) or the audit service finds that
+  one event invalid (`400`, `413`, `422`: the batch is halved until the bad event stands alone). A
+  `401`, `403`, `404` or redirect keeps every event and pauses the timer (5 s doubling to 5 min).
 
 ## Idempotency
 - **`POST /v1/events` with `idempotencyKey`**: idempotent per publishing source. A repeat with the
@@ -284,6 +285,10 @@ Per-process counters, in memory only, **reset to zero on every restart**:
 `Worker.counters`), `webhook_in_flight` (live gauge of `worker.inFlight.size`), and
 `webhook_process_uptime_seconds` (`process.uptime()`).
 
+`audit_forward_enabled`, `audit_forward_events_total{result}`, `audit_forward_pending` and
+`audit_forward_refused_status` cover audit forwarding (process-local, reset on restart):
+alert on a rising `dropped`, a `pending` that does not drain or a non-zero `refused_status`.
+
 ## Logging
 Fastify's default structured request logging applies: `reqId` (see Tracing), and `responseTime`
 (this platform's `durationMs` equivalent, different field name) on every request line;
@@ -302,9 +307,8 @@ machine code reaches the HTTP response body but is not echoed into the log line;
 `5xx` errors are logged, via `request.log.error({ err })`).
 
 ## Tracing
-`atc-webhook-out` sets `requestIdHeader: 'x-request-id'` with `genReqId: () => randomUUID()` in its
-Fastify build (`src/http/webhook-api.js`) — it unconditionally accepts and logs (as `reqId`)
-whatever `X-Request-Id` a caller sends, generating its own only when the header is absent. This is
+`atc-webhook-out` takes over the inbound `X-Request-Id` in its Fastify build (`src/http/webhook-api.js`): it accepts and
+logs (as `reqId`) whatever a caller sends up to 128 characters, generating its own when the header is absent or longer. This is
 not new to this review; it predates it, and matches every other internal-only service on this
 platform.
 
@@ -316,7 +320,7 @@ call paths forwards a request id or trace context onward — both remain externa
 or deliberately unwired, see OBSERVABILITY.md's trust model: `HttpCaller.call` (deliveries to
 subscribers, `src/net/http-caller.js`) sends only `content-type`, `content-length`, `accept`,
 `user-agent`, the `X-Webhook-*` delivery headers and the HMAC signature — no `X-Request-Id`, no
-`traceparent`; `AuditClient#send` (`src/net/audit-client.js`) sends only `authorization` and
+`traceparent`; `AuditClient#send` (`@atc-web/atc-service-core/audit`) sends only `authorization` and
 `content-type` to the audit service — same gap. So an inbound request id is logged locally but
 does not survive either outbound hop today.
 
