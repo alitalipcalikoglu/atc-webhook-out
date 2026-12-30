@@ -59,3 +59,10 @@ test('Config: SUBSCRIPTION_SEEDS parses name|url|event+event|secret and rejects 
   assert.deepEqual([c.subscriptionSeeds[0].name, c.subscriptionSeeds[0].events], ['hub', ['ops.*', 'order.*']]);
   for (const bad of ['hub|http://x|ops.*', `Hub|http://x|ops.*|${'s'.repeat(40)}`, 'hub|ftp://x|ops.*|' + 's'.repeat(40), 'hub|http://x|ops.*|short']) assert.throws(() => Config.fromEnv(testEnv({ SUBSCRIPTION_SEEDS: bad })), ConfigError, bad);
 });
+
+test('Config: TRUST_PROXY_HOPS counts the proxies in front, a leftover TRUST_PROXY stops the start', () => {
+  const load = (/** @type {Record<string, string>} */ o) => Config.fromEnv(testEnv(o));
+  assert.equal(load({}).trustProxyHops, 0);
+  assert.equal(load({ TRUST_PROXY_HOPS: '2' }).trustProxyHops, 2);
+  for (const [name, value] of [['TRUST_PROXY', 'true'], ['TRUST_PROXY', 'false'], ['TRUST_PROXY_HOPS', '11'], ['TRUST_PROXY_HOPS', 'true']]) assert.throws(() => load({ [name]: value }), ConfigError);
+});

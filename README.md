@@ -122,6 +122,8 @@ Scenario walkthroughs for every feature live in [examples/](examples/README.md),
 
 All settings come from environment variables and are validated at startup. See [.env.example](.env.example). Required: `WEBHOOK_API_KEYS`, `SECRETS_KEY`.
 
+`TRUST_PROXY_HOPS` (default `0`) is the number of reverse proxies in front of this service that append to `X-Forwarded-For`; the client address is the entry the outermost of them added, and the socket's own address when the header has fewer entries. Behind atc-gateway that is `1` plus the gateway's own `TRUST_PROXY_HOPS`. The former `TRUST_PROXY` is refused at startup.
+
 Per-subscription policy bounds: `MAX_DELIVERY_TIMEOUT_MS` (default = `DELIVERY_TIMEOUT_MS`, never below it, at most 120 000) caps a subscription's `timeoutMs`; `MAX_RETRY_ATTEMPTS` (default 20, 1 … 50) caps `retry.maxAttempts`; `MAX_BACKOFF_CAP_SEC` (default 86 400, at most 604 800) caps `retry.backoffCapSec`. A subscription without its own `retry` follows `RETRY_SCHEDULE_SEC`; without `timeoutMs`, `DELIVERY_TIMEOUT_MS`.
 
 Shutdown budget: `AUDIT_DRAIN_MS` (default `5000`, at most `60000`; `30s` and the other duration forms are accepted) is how long the audit backlog may keep being delivered after the worker has drained. The force-exit budget is `MAX_DELIVERY_TIMEOUT_MS` + `AUDIT_DRAIN_MS` + 10 000 (30 000 ms by default, since `MAX_DELIVERY_TIMEOUT_MS` defaults to `DELIVERY_TIMEOUT_MS`); an OAuth token request runs inside the attempt's own budget, never on top of it. PM2's `kill_timeout` in `ecosystem.config.cjs` is 210 000 ms, the largest value the validated ranges allow plus headroom. See [docs/READINESS.md](docs/READINESS.md).
@@ -215,7 +217,7 @@ the full contract.
 Every request gets a `reqId`, either generated or taken over from an inbound
 `X-Request-Id` of up to 128 characters (matching every other internal-only service on
 this platform), plus `traceId`/`spanId` from an inbound `traceparent`, trusted only when
-`TRUST_PROXY=true` (see [OBSERVABILITY.md](../atc-stack/docs/OBSERVABILITY.md)). Neither of this
+`TRUST_PROXY_HOPS` is above 0 (see [OBSERVABILITY.md](../atc-stack/docs/OBSERVABILITY.md)). Neither of this
 service's own outbound calls (subscriber deliveries — external, operator-configured; audit batches
 — deliberately unwired) forwards a request id or trace context onward. `GET /metrics` mixes
 database-backed counts (subscriptions, events, deliveries by status) with in-memory counters that
