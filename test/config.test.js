@@ -27,6 +27,13 @@ test('Config: rejects bad input', () => {
   bad({ TARGET_ALLOW_PRIVATE: 'true', TARGET_ALLOWED_HOSTS: '' }, /TARGET_ALLOWED_HOSTS is required/);
   bad({ DELIVERY_TIMEOUT_MS: '500' }, />= 1000/);
   bad({ TLS_CERT_PATH: '/x.pem' }, /must be set together/);
+  bad({ BODY_LIMIT: '65536' }, /BODY_LIMIT must be at least MAX_EVENT_BYTES \+ 4096/);
+  bad({ MAX_EVENT_BYTES: '131072' }, /BODY_LIMIT must be at least/);
+});
+
+test('Config: without either variable an event of the largest size fits the body with its envelope', () => {
+  const c = Config.fromEnv(testEnv({ BODY_LIMIT: '', MAX_EVENT_BYTES: '' }));
+  assert.ok(c.bodyLimit >= c.maxEventBytes + Config.MAX_ENVELOPE_BYTES);
 });
 
 test('Config: 0 < HEARTBEAT_MS < LEASE_MS invariant (Stage 6.2)', () => {

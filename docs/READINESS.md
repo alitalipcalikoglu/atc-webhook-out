@@ -142,8 +142,8 @@ in-flight deliveries cleanly; it only delays process exit itself, which the forc
 bounds.
 
 ## Resource limits
-- `BODY_LIMIT` (default 65 536 bytes / 64 KiB) — Fastify request body cap; must stay above
-  `MAX_EVENT_BYTES` per the operator-facing comment in `.env.example`.
+- `BODY_LIMIT` (default 131 072 bytes / 128 KiB) — Fastify request body cap; the service does not
+  start unless it is at least `MAX_EVENT_BYTES` + 4096.
 - `MAX_EVENT_BYTES` (default 65 536) — largest JSON-encoded event `data`, enforced in
   `EventService.publish` (`413 EVENT_TOO_LARGE` if exceeded).
 - List page size: `Schemas.limit` restricts `?limit=` to `1–200` on every listing endpoint; unset

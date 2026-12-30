@@ -8,6 +8,8 @@ export { ConfigError };
 
 /** Validated service configuration. Build with {@link Config.fromEnv}. */
 export class Config {
+  /** Room in a request body for what surrounds the event's `data`. */
+  static MAX_ENVELOPE_BYTES = 4_096;
   static MIN_SECRET_LENGTH = 32;
   static ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 
@@ -100,6 +102,10 @@ export class Config {
     const heartbeatMs = r.integer('HEARTBEAT_MS', 10_000, { min: 250 });
     if (heartbeatMs >= leaseMs) throw new ConfigError('HEARTBEAT_MS must be less than LEASE_MS');
 
+    const bodyLimit = r.integer('BODY_LIMIT', 131_072, { min: 1_024 });
+    const maxEventBytes = r.integer('MAX_EVENT_BYTES', 65_536, { min: 256 });
+    if (bodyLimit < maxEventBytes + Config.MAX_ENVELOPE_BYTES) throw new ConfigError(`BODY_LIMIT must be at least MAX_EVENT_BYTES + ${Config.MAX_ENVELOPE_BYTES}, or an event of the largest size is refused before it is read`);
+
     return new Config({
       port: r.port('PORT', 3009),
       host: r.optional('HOST') || '0.0.0.0',
@@ -108,7 +114,7 @@ export class Config {
       tls: certPath ? { certPath, keyPath } : null,
       audit: parseAudit(r),
       auditDrainMs: r.duration('AUDIT_DRAIN_MS', 5_000, { min: 0, max: 60_000 }),
-      bodyLimit: r.integer('BODY_LIMIT', 65_536, { min: 1_024 }),
+      bodyLimit,
       dbPath: r.optional('DB_PATH') || './data/webhook-out.db',
       dbBackupDir: r.optional('DB_BACKUP_DIR') || undefined,
       apiKeys: Config.#parseApiKeys(r.required('WEBHOOK_API_KEYS')),
@@ -130,7 +136,7 @@ export class Config {
       disableAfterFailures: r.integer('DISABLE_AFTER_FAILURES', 10, { min: 1 }),
       subscriptionSeeds: Config.#parseSeeds(r.optional('SUBSCRIPTION_SEEDS')),
       eventRetentionDays: r.integer('EVENT_RETENTION_DAYS', 30, { min: 1 }),
-      maxEventBytes: r.integer('MAX_EVENT_BYTES', 65_536, { min: 256 }),
+      maxEventBytes,
       prevSecretGraceHours: r.integer('PREV_SECRET_GRACE_HOURS', 24, { min: 0, max: 720 }),
       rateLimitMax: r.integer('RATE_LIMIT_MAX', 1_200, { min: 1 }),
       leaseMs,
