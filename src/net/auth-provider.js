@@ -1,4 +1,4 @@
-import { CallError, HttpCaller as CoreHttpCaller } from '@atc-web/atc-service-core/http';
+import { CallError, NetGuardError, OutboundCall } from '@atc-web/atc-service-core/http';
 
 /** @typedef {import('../types.js').SubscriptionAuth} SubscriptionAuth */
 
@@ -64,21 +64,6 @@ export class AuthProvider {
    * @returns {Promise<{ accessToken: string, expiresInSec: number }>}
    */
   async #fetch(auth, timeoutMs, signal) {
-    // The token request's budget covers its address lookup: the lookup races it and the request gets what is left.
-    const started = performance.now();
-    /** @type {import('@atc-web/atc-service-core/http').VettedTarget} */
-    let vetted;
-    try {
-      const deadline = AbortSignal.timeout(timeoutMs);
-      vetted = await this.guard.resolve(auth.tokenUrl, { signal: signal ? AbortSignal.any([signal, deadline]) : deadline });
-    } catch (err) {
-      const e = /** @type {{ code?: string, message: string, retryable?: boolean }} */ (err);
-      // A refused URL is permanent; a lookup that timed out or failed transiently is retried like any token failure.
-      if (e.retryable === true) throw new CallError(`oauth2 token request failed: ${e.code === 'TIMEOUT' ? `token endpoint timed out after ${timeoutMs}ms resolving the address` : e.message}`, { retryable: true, code: 'OAUTH_TOKEN' });
-      throw new CallError(`oauth2 token url refused: ${e.message}`, { retryable: false, code: 'OAUTH_TOKEN_URL' });
-    }
-    const left = Math.floor(timeoutMs - (performance.now() - started));
-    if (left <= 0) throw new CallError(`oauth2 token request failed: token endpoint timed out after ${timeoutMs}ms resolving the address`, { retryable: true, code: 'OAUTH_TOKEN' });
     const form = new URLSearchParams({ grant_type: 'client_credentials', ...(auth.scope ? { scope: auth.scope } : {}) }).toString();
     const headers = {
       authorization: `Basic ${Buffer.from(`${encodeURIComponent(auth.clientId)}:${encodeURIComponent(auth.clientSecret)}`).toString('base64')}`,
@@ -89,10 +74,12 @@ export class AuthProvider {
     };
     let out;
     try {
-      out = await CoreHttpCaller.send(vetted, 'POST', headers, form, left, 'token endpoint', { signal, maxResponse: AuthProvider.MAX_TOKEN_RESPONSE });
+      const call = new OutboundCall({ timeoutMs, label: 'token endpoint', signal });
+      out = await call.send(this.guard, auth.tokenUrl, { headers, body: form, maxResponse: AuthProvider.MAX_TOKEN_RESPONSE });
     } catch (err) {
       const e = /** @type {CallError} */ (err);
-      if (e.code === 'TIMEOUT') throw new CallError(`oauth2 token request failed: token endpoint timed out after ${timeoutMs}ms`, { retryable: true, code: 'OAUTH_TOKEN' });
+      // A URL the guard refused is permanent; everything else is a failed token request.
+      if (e.cause instanceof NetGuardError && !e.retryable && e.code !== 'CANCELLED') throw new CallError(`oauth2 token url refused: ${e.message}`, { retryable: false, code: 'OAUTH_TOKEN_URL' });
       throw new CallError(`oauth2 token request failed: ${e.message}`, { retryable: e.retryable, code: 'OAUTH_TOKEN', httpStatus: e.httpStatus, retryAfterMs: e.retryAfterMs });
     }
     /** @type {{ access_token?: unknown, expires_in?: unknown, token_type?: unknown }} */
