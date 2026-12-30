@@ -8,6 +8,17 @@ attempt 2 ──503──▶ retrying (+300 s)
 attempt 3 ──200──▶ succeeded
 ```
 
+## Retry-After
+
+A receiver that is overloaded or in maintenance can say when to come back:
+
+```
+HTTP/1.1 503 Service Unavailable
+Retry-After: 600
+```
+
+The next attempt of that delivery then comes after 10 minutes even though the schedule says 1. Seconds and HTTP dates (`Retry-After: Thu, 17 Sep 2026 10:30:00 GMT`) both work; the header can only postpone a retry, never bring it forward, and is honoured for at most `MAX_BACKOFF_CAP_SEC` (default one day). `nextAttemptAt` shows the result. Other deliveries to the same receiver keep their own times; use `maxPerSecond` ([Delivery policies](delivery-policies.md)) against steady overload.
+
 ## Retryable or not
 
 Retried: `5xx`, `408`, `425`, `429`, timeouts, connection errors, DNS failures, attempts interrupted by a restart.

@@ -178,8 +178,8 @@ export class WebhookApi {
       return reply.code(202).send({ event: Views.event(event), delivery: Views.delivery(delivery) });
     });
     api.post('/subscriptions/:id/replay', { config: { idempotent: true, audit: AuditClient.route('atc-webhook-out.subscription.replay', (r) => ({ type: 'subscription', id: /** @type {any} */ (r.params).id }), (r, b) => ({ ...(/** @type {object} */ (r.body ?? {})), queued: b?.queued })) }, ...write, schema: { params: Schemas.subParams, body: Schemas.replay } }, async (request, reply) => {
-      const b = /** @type {{ from: string, to?: string }} */ (request.body);
-      const out = this.evs.replay(pid(request), { from: /** @type {number} */ (parseIso(b.from, 'from')), to: parseIso(b.to, 'to') });
+      const b = /** @type {{ from: string, to?: string, limit?: number, cursor?: string }} */ (request.body);
+      const out = this.evs.replay(pid(request), { from: /** @type {number} */ (parseIso(b.from, 'from')), to: parseIso(b.to, 'to'), limit: b.limit, cursor: b.cursor });
       return reply.code(202).send(out);
     });
     api.post('/subscriptions/:id/redeliver', { config: { idempotent: true, audit: AuditClient.route('atc-webhook-out.subscription.redeliver', (r) => ({ type: 'subscription', id: /** @type {any} */ (r.params).id }), (r, b) => ({ ...(/** @type {object} */ (r.body ?? {})), queued: b?.queued, skipped: b?.skipped })) }, ...write, schema: { params: Schemas.subParams, body: Schemas.redeliver } }, async (request, reply) => {

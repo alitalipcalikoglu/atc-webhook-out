@@ -63,7 +63,7 @@ The same event id reaches you again after a timeout on our side, on a redelivery
 | Answer | Delivery |
 |---|---|
 | `2xx` | `succeeded`; the first KiB of the body is stored as `response` |
-| `408`, `425`, `429`, `5xx` | attempt failed, retried on the [schedule](retries.md) |
+| `408`, `425`, `429`, `5xx` | attempt failed, retried on the [schedule](retries.md), not before your `Retry-After` |
 | other `4xx`, any `3xx` | `failed` at once, no retry |
 | timeout (`DELIVERY_TIMEOUT_MS`, address lookup included), connection or DNS error | attempt failed, retried |
 

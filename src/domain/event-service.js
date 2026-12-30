@@ -16,9 +16,9 @@ import { SubscriptionService } from './subscription-service.js';
  */
 export class EventService {
   static TEST_TYPE = 'webhook.test';
-  static REPLAY_BATCH = 1_000;
-  static REDELIVER_DEFAULT_LIMIT = 200;
-  static REDELIVER_MAX_LIMIT = 1_000;
+  /** Events one replay or bulk redelivery call scans: each call is one write transaction, so this bounds how long it blocks publishing. */
+  static SCAN_DEFAULT_LIMIT = 200;
+  static SCAN_MAX_LIMIT = 1_000;
   /** Statuses that make another delivery of the same event to the same subscription pointless. */
   static SETTLED_OR_ACTIVE = new Set(['pending', 'running', 'retrying', 'succeeded']);
 
@@ -28,7 +28,7 @@ export class EventService {
    * @param {import('../store/event-store.js').EventStore} deps.events
    * @param {import('../store/delivery-store.js').DeliveryStore} deps.deliveries
    * @param {import('../store/subscription-store.js').SubscriptionStore} deps.subscriptions
-   * @param {{ maxEventBytes: number, retryScheduleSec: number[] }} deps.options
+   * @param {{ maxEventBytes: number, retryScheduleSec: number[], maxBackoffCapSec: number }} deps.options
    * @param {() => number} [deps.now]
    */
   constructor({ db, events, deliveries, subscriptions, options, now = Date.now }) {
@@ -115,24 +115,24 @@ export class EventService {
   /**
    * Queue every matching event of a time window again for one subscription: after downtime on
    * the receiver's side, or after a subscription was created late. Existing deliveries are not
-   * touched; the receiver sees repeated event ids and must de-duplicate.
+   * touched; the receiver sees repeated event ids and must de-duplicate. Paged like
+   * {@link redeliverBulk}. The cursor also carries the end of the window, so a walk that left `to`
+   * out keeps the end of its first call instead of running after events published meanwhile, which
+   * the subscription already received.
    * @param {string} subscriptionId
-   * @param {{ from: number, to?: number }} window  `to` defaults to now.
+   * @param {{ from: number, to?: number, limit?: number, cursor?: string }} q  `to` defaults to now.
    */
-  replay(subscriptionId, { from, to = this.now() }) {
+  replay(subscriptionId, { from, to, limit = EventService.SCAN_DEFAULT_LIMIT, cursor }) {
     const sub = this.subscriptions.require(subscriptionId);
-    if (to <= from) throw new WebhookError('INVALID_RANGE', 'to must be after from');
+    const after = cursor === undefined ? null : Cursor.decode(cursor, EventService.isReplayCursor);
+    const end = to ?? after?.to ?? this.now();
+    if (end <= from) throw new WebhookError('INVALID_RANGE', 'to must be after from');
     return this.db.transaction(() => {
       const now = this.now();
+      const batch = this.events.range(from, end, limit, after?.seq ?? 0);
       let queued = 0;
-      let afterSeq = 0;
-      for (;;) {
-        const batch = this.events.range(from, to, EventService.REPLAY_BATCH, afterSeq);
-        for (const e of batch) if (EventService.wants(sub, e)) { this.#queue(e, sub, now); queued++; }
-        if (batch.length < EventService.REPLAY_BATCH) break;
-        afterSeq = batch[batch.length - 1].seq;
-      }
-      return { queued };
+      for (const e of batch) if (EventService.wants(sub, e)) { this.#queue(e, sub, now); queued++; }
+      return { scanned: batch.length, queued, nextCursor: batch.length < limit ? null : Cursor.encode({ seq: batch[batch.length - 1].seq, to: end }) };
     });
   }
 
@@ -148,7 +148,7 @@ export class EventService {
    * @param {{ since: number, until?: number, types?: string[], limit?: number, cursor?: string }} q `cursor`: the opaque
    *   `nextCursor` of the previous call (core `Cursor`, `{ seq }`); absent on the first call.
    */
-  redeliverBulk(subscriptionId, { since, until = this.now(), types, limit = EventService.REDELIVER_DEFAULT_LIMIT, cursor }) {
+  redeliverBulk(subscriptionId, { since, until = this.now(), types, limit = EventService.SCAN_DEFAULT_LIMIT, cursor }) {
     const sub = this.subscriptions.require(subscriptionId);
     if (until <= since) throw new WebhookError('INVALID_RANGE', 'until must be after since');
     const wanted = types === undefined ? null : new Set(types.map((t) => EventMatch.assertType(t)));
@@ -175,6 +175,15 @@ export class EventService {
    */
   static isSeqCursor(p) {
     return Number.isSafeInteger(p.seq) && /** @type {number} */ (p.seq) > 0;
+  }
+
+  /**
+   * Shape of the replay cursor: the last event seen and the end of the window.
+   * @param {Record<string, unknown>} p
+   * @returns {p is { seq: number, to: number }}
+   */
+  static isReplayCursor(p) {
+    return EventService.isSeqCursor(p) && Number.isSafeInteger(/** @type {Record<string, unknown>} */ (p).to);
   }
 
   /**
@@ -208,15 +217,18 @@ export class EventService {
   /**
    * Delay before the retry that follows attempt number `attempt` (1-based), or null when the
    * schedule is exhausted: the subscription's own exponential policy when it has one, else the
-   * server's `RETRY_SCHEDULE_SEC`.
+   * server's `RETRY_SCHEDULE_SEC`. A receiver that named a time to come back (`Retry-After`) is not
+   * called before it, up to `MAX_BACKOFF_CAP_SEC`; it never shortens the delay.
    * @param {number} attempt
    * @param {SubscriptionRow} [sub]
+   * @param {number} [retryAfterMs]
    */
-  retryDelayMs(attempt, sub) {
+  retryDelayMs(attempt, sub, retryAfterMs = 0) {
     const own = sub ? SubscriptionService.retryOf(sub) : null;
-    if (own) return attempt >= own.maxAttempts ? null : Math.min(own.backoffBaseSec * 2 ** (attempt - 1), own.backoffCapSec) * 1000;
-    const sec = this.options.retryScheduleSec[attempt - 1];
-    return sec === undefined ? null : sec * 1000;
+    const sec = own
+      ? (attempt >= own.maxAttempts ? undefined : Math.min(own.backoffBaseSec * 2 ** (attempt - 1), own.backoffCapSec))
+      : this.options.retryScheduleSec[attempt - 1];
+    return sec === undefined ? null : Math.max(sec * 1000, Math.min(retryAfterMs, this.options.maxBackoffCapSec * 1000));
   }
 
   /**

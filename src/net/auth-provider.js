@@ -37,7 +37,7 @@ export class AuthProvider {
    * The header value for this subscription, or undefined when it has no credential.
    * @param {{ id: string, updated_at: number }} sub
    * @param {SubscriptionAuth|null} auth
-   * @param {{ timeoutMs: number, signal?: AbortSignal }} opts `timeoutMs`: the whole delivery's budget; the token request takes at most half of it.
+   * @param {{ timeoutMs: number, signal?: AbortSignal }} opts `timeoutMs`: what is left of the attempt's budget; the token request takes at most half of it.
    * @returns {Promise<string|undefined>}
    */
   async header(sub, auth, { timeoutMs, signal }) {
@@ -93,7 +93,7 @@ export class AuthProvider {
     } catch (err) {
       const e = /** @type {CallError} */ (err);
       if (e.code === 'TIMEOUT') throw new CallError(`oauth2 token request failed: token endpoint timed out after ${timeoutMs}ms`, { retryable: true, code: 'OAUTH_TOKEN' });
-      throw new CallError(`oauth2 token request failed: ${e.message}`, { retryable: e.retryable, code: 'OAUTH_TOKEN', httpStatus: e.httpStatus });
+      throw new CallError(`oauth2 token request failed: ${e.message}`, { retryable: e.retryable, code: 'OAUTH_TOKEN', httpStatus: e.httpStatus, retryAfterMs: e.retryAfterMs });
     }
     /** @type {{ access_token?: unknown, expires_in?: unknown, token_type?: unknown }} */
     let body;

@@ -1,3 +1,4 @@
+import { createServer } from 'node:http';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { Signer } from '@atc-web/atc-service-core/http';
@@ -97,6 +98,30 @@ test('Worker: dead deliveries count against the subscription; disabled after the
   sr = /** @type {import('../src/types.js').SubscriptionRow} */ (subscriptions.get(sub.id));
   assert.deepEqual([sr.status, sr.consecutive_failures], ['disabled', 4], 'disabled again once the fresh counter crosses the threshold');
   assert.deepEqual([d2, d3].map((d) => deliveries.get(d.id)?.status), ['failed', 'failed']);
+});
+
+test('regression: Retry-After (seconds or a date) postpones a retry past the schedule, up to MAX_BACKOFF_CAP_SEC, and never shortens it', async (t) => {
+  let header = '';
+  const srv = createServer((_req, res) => { res.writeHead(429, { 'retry-after': header }).end('{}'); });
+  await new Promise((resolve) => srv.listen(0, '127.0.0.1', () => resolve(undefined)));
+  t.after(() => srv.close());
+  const { subscriptionService: s, eventService: ev, worker, deliveries, clock } = testService({ RETRY_SCHEDULE_SEC: '60', MAX_BACKOFF_CAP_SEC: '3600' });
+  const port = /** @type {import('node:net').AddressInfo} */ (srv.address()).port;
+  s.create({ name: 'a', url: `http://127.0.0.1:${port}/a`, events: ['a'] }, 'console');
+  s.create({ name: 'own', url: `http://127.0.0.1:${port}/own`, events: ['own'], retry: { maxAttempts: 3, backoffBaseSec: 1, backoffCapSec: 5 } }, 'console');
+  const wait = async (/** @type {string} */ type, /** @type {string} */ value) => {
+    header = value;
+    const { deliveries: [d] } = ev.publish({ type, data: {} }, 'x');
+    await worker.tick();
+    return (deliveries.get(d.id)?.next_attempt_at ?? 0) - clock.now();
+  };
+  assert.equal(await wait('a', '600'), 600_000, 'seconds');
+  assert.equal(await wait('own', '600'), 600_000, 'over a subscription policy with a lower cap too');
+  const date = await wait('a', new Date(Date.now() + 600_000).toUTCString());
+  assert.ok(date > 590_000 && date <= 600_000, `HTTP date, got ${date}`);
+  assert.equal(await wait('a', '5'), 60_000, 'the schedule is the minimum');
+  assert.equal(await wait('a', '99999999'), 3_600_000, 'a receiver cannot park a delivery for longer than the ceiling');
+  assert.equal(await wait('a', 'soon'), 60_000, 'an unreadable value is ignored');
 });
 
 test('Worker: paused subscriptions queue; timeouts retry; recovery after a crash; concurrency; retention', async (t) => {

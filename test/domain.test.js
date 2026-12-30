@@ -1,3 +1,4 @@
+import { Cursor } from '@atc-web/atc-service-core/pagination';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { SecretBox } from '../src/crypto/secret-box.js';
@@ -164,13 +165,29 @@ test('EventService: publish falls back to the existing event on a UNIQUE violati
   }
 });
 
-test('EventService.replay pages by seq: a boundary millisecond with more events than one batch is neither repeated nor cut', () => {
+test('regression: one replay call queues a bounded page; walking the cursor covers the window once and stops at its first end', () => {
   const { subscriptionService: s, eventService: ev, deliveries, clock } = testService();
   const sub = s.create({ name: 'late', url: 'https://api.partner.example/late', events: ['bulk.*'] }, 'console').row;
   const t0 = clock.now();
   for (let i = 0; i < 1_205; i++) ev.publish({ type: 'bulk.row', data: { i }, idempotencyKey: `bulk-${i}` }, 'x');
-  const out = ev.replay(sub.id, { from: t0, to: t0 + 1 });
-  assert.equal(out.queued, 1_205, 'every event of the same millisecond, exactly once');
+  assert.equal(ev.replay(sub.id, { from: t0, to: t0 + 1 }).queued, 200, 'default page');
+  for (const d of deliveries.list({ subscriptionId: sub.id }, { limit: 5_000 })) ev.cancel(d.id);
+  clock.advance(1);
+  /** @type {string|undefined} */
+  let cursor;
+  const pages = [];
+  for (let i = 0; i < 10; i++) {
+    const out = ev.replay(sub.id, { from: t0, limit: 500, cursor });
+    pages.push([out.scanned, out.queued]);
+    if (out.nextCursor === null) break;
+    cursor = out.nextCursor;
+    clock.advance(1_000);
+    ev.publish({ type: 'bulk.row', data: { late: i } }, 'x'); // delivered on publish: the walk must not send it again
+  }
+  assert.deepEqual(pages, [[500, 500], [500, 500], [205, 205]], 'every event of the same millisecond, exactly once');
+  const queued = deliveries.list({ subscriptionId: sub.id, status: 'pending' }, { limit: 5_000 });
+  assert.equal(new Set(queued.map((d) => d.event_id)).size, queued.length, 'no event queued twice');
+  assert.throws(() => ev.replay(sub.id, { from: t0, cursor: Cursor.encode({ seq: 5 }) }), (e) => /** @type {{ code?: string }} */ (e).code === 'INVALID_CURSOR', 'a bulk redelivery cursor does not fit');
 });
 
 test('SubscriptionService.update: a new url resets consecutive failures', () => {

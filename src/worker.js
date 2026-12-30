@@ -1,4 +1,5 @@
 import { setTimeout as sleep } from 'node:timers/promises';
+import { CallError } from '@atc-web/atc-service-core/http';
 
 /** @typedef {import('./types.js').DeliveryRow} DeliveryRow */
 /** @typedef {import('./types.js').Attempt} Attempt */
@@ -19,6 +20,8 @@ import { setTimeout as sleep } from 'node:timers/promises';
  */
 export class Worker {
   static MAINTENANCE_INTERVAL_MS = 60_000;
+  /** Least time an attempt must have left to call the receiver a second time after a 401 (half the timeout when that is shorter). */
+  static MIN_SECOND_CALL_MS = 1_000;
 
   /**
    * @param {object} deps
@@ -33,8 +36,9 @@ export class Worker {
    * @param {MinimalLogger} deps.log
    * @param {{ concurrency: number, pollMs: number, retentionDays: number, disableAfterFailures: number, leaseMs: number, heartbeatMs: number, drainMs: number, subscriptionConcurrencyMax: number }} deps.options
    * @param {() => number} [deps.now]
+   * @param {() => number} [deps.monotonic] Milliseconds that only move forward: what an attempt's time budget is measured with.
    */
-  constructor({ events, subscriptionService, subscriptions, deliveries, eventStore, presence, caller, auth, log, options, now = Date.now }) {
+  constructor({ events, subscriptionService, subscriptions, deliveries, eventStore, presence, caller, auth, log, options, now = Date.now, monotonic = () => performance.now() }) {
     this.events = events;
     this.auth = auth;
     this.subscriptionService = subscriptionService;
@@ -46,6 +50,7 @@ export class Worker {
     this.log = log;
     this.options = options;
     this.now = now;
+    this.monotonic = monotonic;
     this.running = false;
     /** Guards claiming specifically, so shutdown can stop taking new work before it starts draining. Defaults true so `tick()` (no `start()` call) claims normally. */
     this.claiming = true;
@@ -214,7 +219,7 @@ export class Worker {
     try {
       const sub = this.subscriptions.get(d.subscription_id);
       const event = this.eventStore.get(d.event_id);
-      /** @type {{ startedAt: number, error: string|null, httpStatus: number|null, response: string|null, retryable: boolean }} */
+      /** @type {{ startedAt: number, error: string|null, httpStatus: number|null, response: string|null, retryable: boolean, retryAfterMs?: number }} */
       let outcome;
       if (!sub || !event) {
         outcome = { startedAt, error: 'subscription or event no longer exists', httpStatus: null, response: null, retryable: false };
@@ -224,8 +229,8 @@ export class Worker {
           const result = await this.#deliver(sub, body, event, d);
           outcome = { startedAt, error: null, httpStatus: result.httpStatus, response: result.response, retryable: false };
         } catch (err) {
-          const e = /** @type {{ message: string, httpStatus?: number|null, response?: string, retryable?: boolean }} */ (err);
-          outcome = { startedAt, error: e.message, httpStatus: e.httpStatus ?? null, response: e.response || null, retryable: e.retryable === true };
+          const e = /** @type {{ message: string, httpStatus?: number|null, response?: string, retryable?: boolean, retryAfterMs?: number }} */ (err);
+          outcome = { startedAt, error: e.message, httpStatus: e.httpStatus ?? null, response: e.response || null, retryable: e.retryable === true, retryAfterMs: e.retryAfterMs };
         }
       }
       const now = this.now();
@@ -244,7 +249,11 @@ export class Worker {
   /**
    * One attempt against the receiver: the subscription's own timeout, its credential on top of the
    * signature, and for OAuth a single retry with a fresh token when the receiver answers 401 (the
-   * cached token expired early or was revoked). The token request shares the attempt's time budget.
+   * cached token expired early or was revoked). Token requests and both calls share one time budget,
+   * the subscription's timeout: shutdown waits for an attempt no longer than that, and an attempt
+   * cut off after the receiver took it would be delivered a second time. When too little of the
+   * budget is left to try again at once, the attempt fails as retryable and the next one starts with
+   * a fresh token.
    * @param {import('./types.js').SubscriptionRow} sub
    * @param {string} body
    * @param {import('./types.js').EventRow} event
@@ -253,18 +262,22 @@ export class Worker {
   async #deliver(sub, body, event, d) {
     const timeoutMs = sub.timeout_ms === null ? this.caller.timeoutMs : Number(sub.timeout_ms);
     const auth = this.subscriptionService.authOf(sub);
+    const oauth = auth?.type === 'oauth2';
+    const deadline = this.monotonic() + timeoutMs;
     const attempt = async () => {
-      const started = this.now();
-      const authorization = await this.auth.header(sub, auth, { timeoutMs });
-      // The token request took at most half the budget; the receiver gets what is left, never less than half.
-      const left = Math.max(Math.ceil(timeoutMs / 2), timeoutMs - (this.now() - started));
+      // The token request takes at most half of what is left; the receiver gets the rest.
+      const authorization = await this.auth.header(sub, auth, { timeoutMs: Math.floor(deadline - this.monotonic()) });
+      const left = oauth ? Math.max(1, Math.floor(deadline - this.monotonic())) : timeoutMs;
       return this.caller.call({ url: sub.url, headers: JSON.parse(sub.headers), secrets: this.subscriptionService.signingSecrets(sub), body, event: { id: event.id, type: event.type }, delivery: d.public_id, attempt: d.attempt, subscription: sub.id, timeoutMs: left, authorization });
     };
     try {
       return await attempt();
     } catch (err) {
-      if (auth?.type !== 'oauth2' || /** @type {{ httpStatus?: number }} */ (err).httpStatus !== 401) throw err;
+      if (!oauth || !(err instanceof CallError) || err.httpStatus !== 401 || err.code === 'OAUTH_TOKEN') throw err;
       this.auth.invalidate(sub.id);
+      if (deadline - this.monotonic() < Math.min(Worker.MIN_SECOND_CALL_MS, timeoutMs / 2)) {
+        throw new CallError(`${err.message} (no time left in this attempt for a fresh OAuth token)`, { httpStatus: 401, response: err.response, retryable: true });
+      }
       this.log.info({ delivery: d.public_id, subscription: sub.id }, 'receiver answered 401; refreshing the OAuth token once');
       return attempt();
     }
@@ -273,7 +286,7 @@ export class Worker {
   /**
    * Pure: an attempt's outcome reduced to the shape `DeliveryStore.finish` takes. No I/O.
    * @param {DeliveryRow} d
-   * @param {{ startedAt: number, error: string|null, httpStatus: number|null, response: string|null, retryable: boolean }} o
+   * @param {{ startedAt: number, error: string|null, httpStatus: number|null, response: string|null, retryable: boolean, retryAfterMs?: number }} o
    * @param {number} now
    * @param {import('./types.js').SubscriptionRow} [sub] For the subscription's own retry policy; the server schedule without it.
    * @returns {FinishOutcome}
@@ -282,7 +295,7 @@ export class Worker {
     const durationMs = Math.max(0, now - o.startedAt);
     /** @type {Attempt[]} */
     const attempts = [...JSON.parse(d.attempts), { n: d.attempt, startedAt: new Date(o.startedAt).toISOString(), durationMs, httpStatus: o.httpStatus, error: o.error }];
-    const delay = o.error !== null && o.retryable && d.attempt < d.max_attempts ? this.events.retryDelayMs(d.attempt, sub) : null;
+    const delay = o.error !== null && o.retryable && d.attempt < d.max_attempts ? this.events.retryDelayMs(d.attempt, sub, o.retryAfterMs) : null;
     const status = o.error === null ? 'succeeded' : delay !== null ? 'retrying' : 'failed';
     return { status, finishedAt: status === 'retrying' ? null : now, durationMs, httpStatus: o.httpStatus, response: o.response, error: o.error, attempts, nextAttemptAt: delay === null ? null : now + delay };
   }

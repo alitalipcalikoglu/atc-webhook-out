@@ -1,4 +1,6 @@
 import { Ids } from '@atc-web/atc-service-core/ids';
+import { EventService } from '../domain/event-service.js';
+
 /** JSON Schemas for the HTTP surface. Semantic checks (URL, patterns, headers) happen in the domain layer. */
 export class Schemas {
   static name = { type: 'string', pattern: '^[a-z0-9]+([.\\-_][a-z0-9]+)*$', maxLength: 80 };
@@ -31,6 +33,9 @@ export class Schemas {
   };
   static policies = { retry: Schemas.retry, timeoutMs: Schemas.timeoutMs, filter: Schemas.filter, maxPerSecond: Schemas.maxPerSecond, auth: Schemas.auth };
 
+  /** Events one replay or bulk redelivery call may scan. */
+  static scanLimit = { type: 'integer', minimum: 1, maximum: EventService.SCAN_MAX_LIMIT };
+
   /**
    * @param {string[]} required
    * @param {Record<string, object>} properties
@@ -41,8 +46,8 @@ export class Schemas {
 
   static createSubscription = Schemas.body(['name', 'url', 'events'], { name: Schemas.name, url: Schemas.url, events: Schemas.events, description: Schemas.description, headers: Schemas.headers, enabled: { type: 'boolean' }, ordered: { type: 'boolean' }, ...Schemas.policies });
   static patchSubscription = { type: 'object', additionalProperties: false, minProperties: 1, properties: { name: Schemas.name, url: Schemas.url, events: Schemas.events, description: Schemas.description, headers: Schemas.headers, enabled: { type: 'boolean' }, ordered: { type: 'boolean' }, ...Schemas.policies } };
-  static replay = Schemas.body(['from'], { from: Schemas.iso, to: Schemas.iso });
-  static redeliver = Schemas.body(['since'], { since: Schemas.iso, until: Schemas.iso, types: { type: 'array', minItems: 1, maxItems: 50, items: Schemas.eventType }, limit: { type: 'integer', minimum: 1, maximum: 1000 }, cursor: Schemas.cursor });
+  static replay = Schemas.body(['from'], { from: Schemas.iso, to: Schemas.iso, limit: Schemas.scanLimit, cursor: Schemas.cursor });
+  static redeliver = Schemas.body(['since'], { since: Schemas.iso, until: Schemas.iso, types: { type: 'array', minItems: 1, maxItems: 50, items: Schemas.eventType }, limit: Schemas.scanLimit, cursor: Schemas.cursor });
   static publish = Schemas.body(['type'], { type: Schemas.eventType, data: {} });
 
   static subParams = { type: 'object', properties: { id: Schemas.subId }, required: ['id'] };

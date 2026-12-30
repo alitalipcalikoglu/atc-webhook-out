@@ -17,7 +17,7 @@ wcurl -X POST $WH/v1/subscriptions -d '{
 ```
 
 Attempt `n` (1-based) that fails retryably is retried after `min(backoffBaseSec × 2^(n-1), backoffCapSec)`
-seconds: 30 s, 60 s, 120 s, 240 s, then after the fifth attempt the delivery is `failed`. `maxAttempts`
+seconds (later if the receiver sent a longer `Retry-After`, see [retries](retries.md)): 30 s, 60 s, 120 s, 240 s, then after the fifth attempt the delivery is `failed`. `maxAttempts`
 is required inside `retry`; `backoffBaseSec` defaults to 60 and `backoffCapSec` to 3600. The delivery
 row shows the resulting `maxAttempts`, so `GET /v1/deliveries/:id` tells you which policy applied.
 

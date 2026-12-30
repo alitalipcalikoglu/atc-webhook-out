@@ -94,5 +94,7 @@ collecting the stored token or password.
 - Custom `headers` still may not set `Authorization`; use `auth`.
 - A token endpoint that returns `expires_in` as a string is treated as absent (300 s cache).
 - Mutual TLS (client certificates) is not supported; terminate it at a proxy in front of the receiver.
-- The OAuth refresh-on-401 is one retry within the attempt; a receiver that answers `401` for other
+- The OAuth refresh-on-401 is one retry within the attempt and its timeout; when the first answer took so
+  long that less than a second is left, the delivery is `retrying` and the next attempt uses the fresh
+  token. A receiver that answers `401` for other
   reasons (wrong audience, missing scope) fails the delivery after the second try.

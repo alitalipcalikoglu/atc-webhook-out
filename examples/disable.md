@@ -20,7 +20,7 @@ With the default schedule ten dead deliveries take at least ten events, each ret
 wcurl -X PATCH $WH/v1/subscriptions/sub_9f2c… -d '{ "enabled": true }'
 ```
 
-`status: active`, counter back to 0, the waiting queue drains. Then [replay](replay.md) the window the subscriber missed:
+`status: active`, counter back to 0, the waiting queue drains. Then [replay](replay.md) the window the subscriber missed, page by page while the answer has a `nextCursor`:
 
 ```bash
 wcurl -X POST $WH/v1/subscriptions/sub_9f2c…/replay -d '{ "from": "2026-09-19T03:00:00Z" }'

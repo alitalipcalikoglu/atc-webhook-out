@@ -349,3 +349,41 @@ test('Security: a url on another origin removes the custom headers too, unless t
   out = await patch({ url: `${first.url}/c`, headers: { 'x-api-key': 'new' } });
   assert.deepEqual([out.headersDropped, out.subscription.headers], [[], { 'x-api-key': 'new' }], 'sent together they are stored');
 });
+
+test('regression: the call after a 401 runs on what is left of the attempt, and is left to the next attempt when too little is', async (t) => {
+  const srv = await idp();
+  t.after(srv.close);
+  const { app, worker, deliveries, clock } = await buildApp({ DELIVERY_TIMEOUT_MS: '10000' });
+  t.after(() => app.close());
+  await app.inject({ method: 'POST', url: '/v1/subscriptions', headers: bearer(RW_KEY), payload: { name: 'o', url: `${srv.url}/protected`, events: ['*'], auth: { type: 'oauth2', tokenUrl: `${srv.url}/token`, clientId: 'cid', clientSecret: 'sec' } } });
+  let mono = 0;
+  worker.monotonic = () => mono;
+  /** @type {number[]} */
+  const budgets = [];
+  let slow = 0;
+  const call = worker.caller.call.bind(worker.caller);
+  worker.caller.call = async (/** @type {any} */ c) => { budgets.push(c.timeoutMs); mono += slow; return call(c); };
+  const publish = () => app.inject({ method: 'POST', url: '/v1/events', headers: bearer(PUBLISH_KEY), payload: { type: 'x', data: {} } });
+  await publish();
+  await worker.tick(); // caches a token
+
+  srv.revoke();
+  budgets.length = 0;
+  slow = 7_000;
+  await publish();
+  await worker.tick();
+  assert.deepEqual(budgets, [10_000, 3_000], 'both calls fit into the one timeout shutdown waits for');
+  assert.equal(deliveries.list({}, { limit: 1 })[0].status, 'succeeded');
+
+  srv.revoke();
+  budgets.length = 0;
+  slow = 9_500;
+  await publish();
+  await worker.tick();
+  let d = deliveries.list({}, { limit: 1 })[0];
+  assert.deepEqual([budgets.length, d.status, d.http_status], [1, 'retrying', 401], 'no second call that could be cut off half way');
+  clock.advance(5_000);
+  await worker.tick();
+  d = deliveries.list({}, { limit: 1 })[0];
+  assert.deepEqual([d.status, d.attempt], ['succeeded', 2], 'the next attempt fetched a fresh token');
+});

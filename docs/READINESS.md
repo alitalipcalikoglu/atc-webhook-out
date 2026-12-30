@@ -163,7 +163,10 @@ bounds.
   `CallError` (`code: 'TIMEOUT'`). A subscription's `timeoutMs` overrides it for that receiver, up to
   `MAX_DELIVERY_TIMEOUT_MS` (default = `DELIVERY_TIMEOUT_MS`, never below it, max 120 000).
 - OAuth2 token request (`AuthProvider`): `min(10_000, timeoutMs / 2)` inside the attempt's budget; the
-  receiver then gets what is left, never less than half.
+  receiver then gets what is left, never less than half. A `401` that makes the worker fetch a fresh
+  token and call again does not extend the budget: the second token request and call run on what the
+  first left, and with less than 1 s of it (half the timeout if that is shorter) the attempt fails as
+  retryable instead, so shutdown never cuts off a call the receiver has already taken.
 - Audit-service HTTP calls: `timeoutMs` default 5 000 ms per batch POST (`AbortSignal.timeout`,
   `AuditClient` constructor default) — **not** exposed as an env var; `Application` wires
   `AuditClient` with only `target`, so this and `flushMs`/`batchSize` always use their code
@@ -185,7 +188,10 @@ bounds.
   fixed schedule, not a formula — `RETRY_SCHEDULE_SEC` (default `60,300,1800,7200,21600,86400`,
   i.e. 1 m/5 m/30 m/2 h/6 h/24 h), validated non-decreasing at config load, at most 50 entries.
   Max attempts = `retryScheduleSec.length + 1` (7 by default). No jitter — the delay is exactly
-  the scheduled number of seconds added to the current time. Retryable outcomes: HTTP `408`,
+  the scheduled number of seconds added to the current time, or what the receiver asked for with
+  `Retry-After` (seconds or an HTTP date; also from an OAuth token endpoint) when that is longer, at
+  most `MAX_BACKOFF_CAP_SEC`. It holds for the delivery that got the answer, not for the whole
+  subscription (an `ordered` one waits behind it anyway). Retryable outcomes: HTTP `408`,
   `425`, `429`, any `5xx`, timeouts, connection errors, and `NetGuardError` DNS failures; a
   disallowed target (private address, blocked scheme/host, credentials in URL) is **not**
   retryable and fails on the first attempt. A crash-interrupted (`running`) delivery is recovered
@@ -226,7 +232,9 @@ bounds.
   send).
 - **`POST /v1/subscriptions/:id/replay`**: explicitly not deduplicated — matching events in the
   window are re-queued every time it is called, "the receiver sees repeated event ids and must
-  de-duplicate" (comment in `src/domain/event-service.js`).
+  de-duplicate" (comment in `src/domain/event-service.js`). One call scans at most `limit` events
+  (default 200, max 1000) in one write transaction, so a large window cannot block publishing; the
+  cursor keeps the end of the window of the first call.
 - **`POST /v1/subscriptions/:id/rotate`**: not idempotent — every call mints a fresh secret.
 
 ## Retention
