@@ -384,12 +384,16 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [subscription, authDropped]
+                required: [subscription, authDropped, headersDropped]
                 properties:
                   subscription: { $ref: '#/components/schemas/Subscription' }
                   authDropped:
                     type: boolean
                     description: "True when this patch moved `url` to another origin without sending `auth`: the stored receiver credential was cleared (`auth` is now null) and the change is in the audit meta. Send `auth` again, together with the new `url` or afterwards."
+                  headersDropped:
+                    type: array
+                    items: { type: string }
+                    description: "Names of the custom headers this patch removed because it moved `url` to another origin without sending `headers` (their values may be credentials of the old receiver); empty when none were. The names are in the audit meta. Send `headers` again, together with the new `url` or afterwards."
         '400':
           description: |
             One of: `VALIDATION_FAILED`, `INVALID_URL`, `INVALID_PATTERN`, `INVALID_HEADER`,
@@ -1332,7 +1336,9 @@ components:
           type: string
           maxLength: 500
         headers:
-          $ref: '#/components/schemas/Headers'
+          description: "Replaces all custom headers. Omit to keep the current ones, except that a `url` on another origin (scheme, host or port) without `headers` removes them (`headersDropped` in the response lists their names)."
+          allOf:
+            - $ref: '#/components/schemas/Headers'
         enabled:
           type: boolean
           description: 'true resumes (also from `disabled`, resetting the failure counter); false pauses.'

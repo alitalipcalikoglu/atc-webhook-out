@@ -64,19 +64,20 @@ exception below.
 ## Changing the receiver URL
 
 The credential belongs to the receiver it was given for. Moving `url` to another origin (scheme,
-host or port) without sending `auth` in the same request drops it:
+host or port) without sending `auth` in the same request drops it, and the custom `headers` with it
+unless the request sends those again:
 
 ```bash
 wcurl -X PATCH $WH/v1/subscriptions/sub_9f2c… -d '{ "url": "https://new-gateway.partner.example/hooks" }'
 ```
 
 ```json
-{ "subscription": { "…": "…", "auth": null }, "authDropped": true }
+{ "subscription": { "…": "…", "headers": {}, "auth": null }, "authDropped": true, "headersDropped": ["x-tenant"] }
 ```
 
 The next delivery carries the signature only; the audit event for the patch records
-`authDropped: true`. A path or query change on the same origin keeps the credential
-(`authDropped: false`). To move and keep authenticating, send both in one request:
+`authDropped: true` and the names in `headersDropped`. A path or query change on the same origin keeps
+both (`authDropped: false`, `headersDropped: []`). To move and keep authenticating, send both in one request:
 
 ```bash
 wcurl -X PATCH $WH/v1/subscriptions/sub_9f2c… -d '{

@@ -161,9 +161,9 @@ export class WebhookApi {
       return { items: items.map(subView), nextCursor };
     });
     api.get('/subscriptions/:id', { ...read, schema: { params: Schemas.subParams } }, async (request) => ({ subscription: subView(this.subs.get(pid(request))) }));
-    api.patch('/subscriptions/:id', { config: { audit: AuditClient.route('atc-webhook-out.subscription.update', (r) => ({ type: 'subscription', id: /** @type {any} */ (r.params).id }), (r, b) => ({ patch: WebhookApi.auditPatch(/** @type {any} */ (r.body)), ...(b?.authDropped ? { authDropped: true } : {}) })) }, ...write, schema: { params: Schemas.subParams, body: Schemas.patchSubscription } }, async (request) => {
-      const { row, authDropped } = this.subs.patch(pid(request), /** @type {any} */ (request.body));
-      return { subscription: subView(row), authDropped };
+    api.patch('/subscriptions/:id', { config: { audit: AuditClient.route('atc-webhook-out.subscription.update', (r) => ({ type: 'subscription', id: /** @type {any} */ (r.params).id }), (r, b) => ({ patch: WebhookApi.auditPatch(/** @type {any} */ (r.body)), ...(b?.authDropped ? { authDropped: true } : {}), ...(b?.headersDropped?.length ? { headersDropped: b.headersDropped } : {}) })) }, ...write, schema: { params: Schemas.subParams, body: Schemas.patchSubscription } }, async (request) => {
+      const { row, authDropped, headersDropped } = this.subs.patch(pid(request), /** @type {any} */ (request.body));
+      return { subscription: subView(row), authDropped, headersDropped };
     });
     api.delete('/subscriptions/:id', { config: { audit: AuditClient.route('atc-webhook-out.subscription.delete', (r) => ({ type: 'subscription', id: /** @type {any} */ (r.params).id })) }, ...write, schema: { params: Schemas.subParams } }, async (request, reply) => {
       this.subs.remove(pid(request));

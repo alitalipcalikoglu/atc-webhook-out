@@ -146,16 +146,17 @@ export class SubscriptionService {
    * Partial update. `enabled: true` resumes (also from the automatic `disabled` state and resets
    * the failure counter); `enabled: false` pauses.
    *
-   * Credential rule: a stored `auth` is bound to the receiver's origin. When `url` moves to another
-   * origin (scheme, host or port) and the request carries no `auth`, the credential is dropped
-   * (`authDropped: true`), so a caller who can edit a subscription cannot point it at a host of
-   * their own and collect the stored bearer, basic or OAuth secret. A path or query change on the
-   * same origin keeps it; sending `url` and `auth` together stores the new credential. `auth` itself
+   * Credential rule: a stored `auth` and the custom `headers` (an `X-Api-Key` is as good as a bearer
+   * token) are bound to the receiver's origin. When `url` moves to another origin (scheme, host or
+   * port), whichever of the two the request does not carry is dropped (`authDropped: true`,
+   * `headersDropped: [names]`), so a caller who can edit a subscription cannot point it at a host of
+   * their own and collect what was meant for the old receiver. A path or query change on the same
+   * origin keeps both; sending them together with `url` stores the new ones. `auth` itself
    * is always replaced whole with its secret, never patched field by field, so an OAuth `tokenUrl`
    * cannot change while the old `clientSecret` stays.
    * @param {string} id
    * @param {Partial<SubscriptionInput>} patch
-   * @returns {{ row: SubscriptionRow, authDropped: boolean }}
+   * @returns {{ row: SubscriptionRow, authDropped: boolean, headersDropped: string[] }}
    */
   patch(id, patch) {
     const row = this.subscriptions.require(id);
@@ -168,14 +169,16 @@ export class SubscriptionService {
     // A new address is a new receiver: failures of the old one must not count toward disabling it.
     if (patch.url !== undefined && patch.url !== row.url) failures = 0;
     const url = patch.url === undefined ? row.url : this.#url(patch.url);
-    const authDropped = patch.auth === undefined && row.auth_enc !== null && new URL(url).origin !== new URL(row.url).origin;
+    const moved = new URL(url).origin !== new URL(row.url).origin;
+    const authDropped = moved && patch.auth === undefined && row.auth_enc !== null;
+    const headersDropped = moved && patch.headers === undefined ? Object.keys(JSON.parse(row.headers)) : [];
     const updated = this.subscriptions.update({
       ...row,
       name: patch.name ?? row.name,
       description: patch.description ?? row.description,
       url,
       events: patch.events === undefined ? row.events : JSON.stringify(EventMatch.normalize(patch.events)),
-      headers: patch.headers === undefined ? row.headers : JSON.stringify(SubscriptionService.#headers(patch.headers)),
+      headers: headersDropped.length ? '{}' : patch.headers === undefined ? row.headers : JSON.stringify(SubscriptionService.#headers(patch.headers)),
       status,
       consecutive_failures: failures,
       updated_at: this.now(),
@@ -187,7 +190,7 @@ export class SubscriptionService {
       // The credential is replaced whole or cleared; it is never patched field by field and never read back.
       auth_enc: authDropped || patch.auth === null ? null : patch.auth === undefined ? row.auth_enc : this.box.seal(JSON.stringify(this.#auth(patch.auth))),
     });
-    return { row: updated, authDropped };
+    return { row: updated, authDropped, headersDropped };
   }
 
   /** The receiver credential, opened for the worker; null when the subscription relies on the signature alone. @param {SubscriptionRow} row @returns {SubscriptionAuth|null} */

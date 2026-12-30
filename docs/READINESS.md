@@ -39,7 +39,7 @@ Schema (5 migrations, see below):
   failure counter and last-outcome fields; indexed on `status`. Since 1.38 the per-subscription
   policy: `retry` (JSON or NULL = server schedule), `timeout_ms` (NULL = `DELIVERY_TIMEOUT_MS`),
   `filter` (JSON rules, `'[]'`), `max_per_second` (0 = unlimited) and `auth_enc` (sealed receiver
-  credential or NULL).
+  credential or NULL). A `url` moved to another origin clears `auth_enc` and `headers` unless the same request sets them.
 - `events` — id/type/data/idempotency key/source, `only_subscription` for test events; a unique
   partial index on `(source, idem_key)` enforces publish idempotency at the DB level, plus indexes
   on `(type, seq desc)` and `created_at`.

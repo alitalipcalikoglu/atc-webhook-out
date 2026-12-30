@@ -1,6 +1,7 @@
 import { createServer } from 'node:http';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { AuditClient } from '@atc-web/atc-service-core/audit';
 import { Database } from '../src/db.js';
 import { FilterMatch } from '../src/domain/filter-match.js';
 import { PUBLISH_KEY, RW_KEY, WRITE_KEY, bearer, buildApp, receiver, testConfig } from './helpers.js';
@@ -323,4 +324,28 @@ test('Security: a url on another origin drops the stored credential unless auth 
   await app.inject({ method: 'PATCH', url: `/v1/subscriptions/${sub.id}`, headers: bearer(RW_KEY), payload: { auth: null } });
   res = await app.inject({ method: 'PATCH', url: `/v1/subscriptions/${sub.id}`, headers: bearer(RW_KEY), payload: { url: `${other.url}/plain` } });
   assert.equal(json(res).authDropped, false);
+});
+
+test('Security: a url on another origin removes the custom headers too, unless the same request sets them', async (t) => {
+  const first = await receiver(() => ({ status: 200 }));
+  t.after(first.close);
+  const other = await receiver(() => ({ status: 200 }));
+  t.after(other.close);
+  const audit = new AuditClient({ target: { url: 'http://audit.test', apiKey: 'a'.repeat(40) }, batchSize: 100, flushMs: 3_600_000 });
+  const { app, worker } = await buildApp({}, { audit });
+  t.after(() => app.close());
+  const sub = json(await app.inject({ method: 'POST', url: '/v1/subscriptions', headers: bearer(RW_KEY), payload: { name: 's', url: `${first.url}/a`, events: ['*'], headers: { 'X-Api-Key': 'receiver-secret', 'X-Tenant': 'shop' } } })).subscription;
+  const patch = async (/** @type {object} */ payload) => json(await app.inject({ method: 'PATCH', url: `/v1/subscriptions/${sub.id}`, headers: bearer(RW_KEY), payload }));
+  let out = await patch({ url: `${first.url}/b` });
+  assert.deepEqual([out.headersDropped, out.subscription.headers], [[], { 'x-api-key': 'receiver-secret', 'x-tenant': 'shop' }], 'same origin keeps them');
+  out = await patch({ url: `${other.url}/steal` });
+  assert.deepEqual([out.headersDropped, out.subscription.headers, out.authDropped], [['x-api-key', 'x-tenant'], {}, false]);
+  await app.inject({ method: 'POST', url: '/v1/events', headers: bearer(PUBLISH_KEY), payload: { type: 'x', data: {} } });
+  await worker.tick();
+  assert.deepEqual([other.received.length, other.received[0].headers['x-api-key']], [1, undefined]);
+  const event = audit.buffer.filter((e) => e.action === 'atc-webhook-out.subscription.update').at(-1);
+  assert.deepEqual(/** @type {any} */ (event?.meta).headersDropped, ['x-api-key', 'x-tenant']);
+  assert.ok(!JSON.stringify(audit.buffer).includes('receiver-secret'), 'names only');
+  out = await patch({ url: `${first.url}/c`, headers: { 'x-api-key': 'new' } });
+  assert.deepEqual([out.headersDropped, out.subscription.headers], [[], { 'x-api-key': 'new' }], 'sent together they are stored');
 });

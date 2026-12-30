@@ -42,7 +42,7 @@ Types are lower-case dot-separated segments (`^[a-z0-9]+([._-][a-z0-9]+)*(\.…)
 
 ## Custom headers
 
-Up to 10 `X-*` headers, printable ASCII, sent with every delivery. `Authorization` is not accepted: receivers authenticate the call by its signature ([receiving](receiving.md)). `X-Webhook-*` names are reserved.
+Up to 10 `X-*` headers, printable ASCII, sent with every delivery. `Authorization` is not accepted: receivers authenticate the call by its signature ([receiving](receiving.md)). `X-Webhook-*` names are reserved. Moving `url` to another origin (scheme, host or port) removes them unless the same `PATCH` sends `headers`: a value such as an `X-Api-Key` belongs to the receiver it was given for. The answer lists the removed names in `headersDropped`.
 
 ## URL rules
 
