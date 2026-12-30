@@ -87,11 +87,11 @@ export class WebhookApi {
     const { config } = this;
     const app = Fastify({
       ...(config.tls ? { https: { cert: readFileSync(config.tls.certPath), key: readFileSync(config.tls.keyPath), minVersion: 'TLSv1.2' } } : {}),
-      ...requestOptions({ trustProxyHops: config.trustProxyHops, logger: this.logger, logLevel: config.logLevel }),
+      ...requestOptions({ trustedProxies: config.trustedProxies, logger: this.logger, logLevel: config.logLevel }),
       bodyLimit: config.bodyLimit,
       ajv: { customOptions: { removeAdditional: false, coerceTypes: false } },
     });
-    registerRequestContext(app, { trustProxyHops: config.trustProxyHops });
+    registerRequestContext(app, { trustedProxies: config.trustedProxies });
     app.decorateRequest('apiKey', /** @type {any} */ (null));
     // Action endpoints (rotate, test, redeliver, cancel) take no body; clients that always send a JSON content type must not get a parse error.
     jsonParser(app);

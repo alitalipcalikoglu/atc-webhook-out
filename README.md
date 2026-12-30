@@ -122,7 +122,7 @@ Scenario walkthroughs for every feature live in [examples/](examples/README.md),
 
 All settings come from environment variables and are validated at startup. See [.env.example](.env.example). Required: `WEBHOOK_API_KEYS`, `SECRETS_KEY`.
 
-`TRUST_PROXY_HOPS` (default `0`) is the number of reverse proxies in front of this service that append to `X-Forwarded-For`; the client address is the entry the outermost of them added, and the socket's own address when the header has fewer entries. Behind atc-gateway that is `1` plus the gateway's own `TRUST_PROXY_HOPS`. The former `TRUST_PROXY` is refused at startup.
+`TRUSTED_PROXIES` (default empty) lists the reverse proxies whose `X-Forwarded-*` headers count: addresses and CIDR ranges, IPv4 and IPv6, comma separated, no host names. From a listed peer the client is the first address in `X-Forwarded-For`, from the right, that is not listed; the forwarding headers of any other peer are ignored and its socket address counts, so the service may be reachable directly and through a proxy. Behind atc-gateway list the address the gateway connects from (`127.0.0.1,::1` on one host, the container's fixed address in a Compose network), nothing in front of it, and never a range clients connect from. An unusable entry, or a leftover `TRUST_PROXY` or `TRUST_PROXY_HOPS`, stops the start.
 
 Per-subscription policy bounds: `MAX_DELIVERY_TIMEOUT_MS` (default = `DELIVERY_TIMEOUT_MS`, never below it, at most 120 000) caps a subscription's `timeoutMs`; `MAX_RETRY_ATTEMPTS` (default 20, 1 … 50) caps `retry.maxAttempts`; `MAX_BACKOFF_CAP_SEC` (default 86 400, at most 604 800) caps `retry.backoffCapSec`. A subscription without its own `retry` follows `RETRY_SCHEDULE_SEC`; without `timeoutMs`, `DELIVERY_TIMEOUT_MS`.
 
@@ -216,8 +216,8 @@ the full contract.
 
 Every request gets a `reqId`, either generated or taken over from an inbound
 `X-Request-Id` of up to 128 characters (matching every other internal-only service on
-this platform), plus `traceId`/`spanId` from an inbound `traceparent`, trusted only when
-`TRUST_PROXY_HOPS` is above 0 (see [OBSERVABILITY.md](../atc-stack/docs/OBSERVABILITY.md)). Neither of this
+this platform), plus `traceId`/`spanId` from an inbound `traceparent`, trusted only from one
+of the `TRUSTED_PROXIES` (see [OBSERVABILITY.md](../atc-stack/docs/OBSERVABILITY.md)). Neither of this
 service's own outbound calls (subscriber deliveries — external, operator-configured; audit batches
 — deliberately unwired) forwards a request id or trace context onward. `GET /metrics` mixes
 database-backed counts (subscriptions, events, deliveries by status) with in-memory counters that

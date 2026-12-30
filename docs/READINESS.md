@@ -290,16 +290,21 @@ Per-process counters, in memory only, **reset to zero on every restart**:
 alert on a rising `dropped`, a `pending` that does not drain or a non-zero `refused_status`.
 
 ## Logging
+
+Request lines name the route (`req.url` is its pattern, with generated ids filled in), never the URL: no query string,
+address, search term or token. Error texts lose credentials, path and query of URLs, e-mail addresses and quoted JSON
+input (service-core `LogFields`).
+
 Fastify's default structured request logging applies: `reqId` (see Tracing), and `responseTime`
 (this platform's `durationMs` equivalent, different field name) on every request line;
-`req.headers.authorization` is redacted. The route path is only available implicitly via the
-default `req.url` field, not as a normalised `route`/`op` name. The worker adds its own
+`req.headers.authorization` is redacted. The route pattern is in
+`req.url`, not in a `route`/`op` field. The worker adds its own
 delivery-specific structured fields on top (`delivery`, `event`, `subscription`, `attempt`,
 `status`, `httpStatus`, `durationMs`, `nextAttemptAt`, `error`) — useful operationally, but outside
 the platform's shared vocabulary in [OBSERVABILITY.md](../../atc-stack/docs/OBSERVABILITY.md).
 
-Against that shared vocabulary, `atc-webhook-out` does **not** yet emit: a normalised `route`/`op`
-(`traceId`/`spanId` are now emitted — see Tracing; only implicit `req.url`),
+Against that shared vocabulary, `atc-webhook-out` does **not** yet emit: a `route`/`op` field
+(`traceId`/`spanId` are now emitted — see Tracing; `req.url` holds the route pattern),
 `upstream` / `upstreamMs` for either of its outbound call types (subscriber deliveries, audit
 batches — neither is logged with a labelled upstream/timing field), `service` / `version` (no
 service-identity fields on any log line), or `code` for handled domain errors (`WebhookError`'s
@@ -313,7 +318,7 @@ not new to this review; it predates it, and matches every other internal-only se
 platform.
 
 It also parses an inbound `traceparent` via `@atc-web/atc-service-core`'s `registerRequestContext`,
-trust-gated on `TRUST_PROXY_HOPS` (same boundary as `X-Forwarded-*`): trusted, the caller's trace-id is
+trust-gated on `TRUSTED_PROXIES` (same boundary as `X-Forwarded-*`): trusted, the caller's trace-id is
 continued with a fresh span-id; untrusted or malformed, a fresh trace is started. Both
 `traceId`/`spanId` are logged on every request line. Neither of `atc-webhook-out`'s own outbound
 call paths forwards a request id or trace context onward — both remain external/operator-configured
