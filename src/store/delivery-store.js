@@ -57,7 +57,9 @@ export class DeliveryStore {
       // any of their `start` UPDATEs have run yet.
       // `allowances` is a JSON object {subscriptionId: n} for subscriptions with a per-second limit
       // (`Worker#allowances`): at most n of their due rows are claimed this pass, 0 holds them all.
-      // Subscriptions absent from it are bounded only by the concurrency cap.
+      // Subscriptions absent from it are bounded only by the concurrency cap. An ordered subscription
+      // has one claimable row at most, its oldest, which needs one token whatever its rank: after a
+      // retry it is due later than the rows it blocks and would never be claimed by rank.
       due: db.prepare(`
         WITH running_counts AS (
           SELECT subscription_id, COUNT(*) AS n FROM deliveries WHERE status = 'running' GROUP BY subscription_id
@@ -74,7 +76,7 @@ export class DeliveryStore {
         SELECT ${DeliveryStore.COLUMNS.split(', ').map((c) => `d.${c}`).join(', ')}
         FROM deliveries d JOIN candidates c ON c.d_id = d.id LEFT JOIN allowed a ON a.s_id = c.s_id
         WHERE
-          (a.n IS NULL OR c.batch_rank <= a.n)
+          (a.n IS NULL OR c.batch_rank <= a.n OR (c.s_ordered = 1 AND a.n >= 1))
           AND ((c.s_ordered = 1 AND NOT EXISTS (
             SELECT 1 FROM deliveries e WHERE e.subscription_id = c.s_id AND e.id < c.d_id AND e.status IN ('pending', 'running', 'retrying')
           ))

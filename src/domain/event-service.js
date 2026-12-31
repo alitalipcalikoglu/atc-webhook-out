@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { Ids } from '@atc-web/atc-service-core/ids';
 import { Cursor } from '@atc-web/atc-service-core/pagination';
 import { WebhookError } from './errors.js';
@@ -61,7 +62,8 @@ export class EventService {
 
   /**
    * Publish one event. With an idempotency key, a repeat from the same source returns the
-   * original event and queues nothing new.
+   * original event and queues nothing new; the same key with another type or other data is refused,
+   * never answered as delivered.
    * @param {{ type: string, data: unknown, idempotencyKey?: string }} input
    * @param {string} source
    * @returns {{ event: EventRow, deliveries: DeliveryRow[], duplicate: boolean }}
@@ -74,7 +76,7 @@ export class EventService {
     return this.db.transaction(() => {
       if (input.idempotencyKey) {
         const existing = this.events.byIdempotencyKey(source, input.idempotencyKey);
-        if (existing) return { event: existing, deliveries: this.deliveries.forEvent(existing.id), duplicate: true };
+        if (existing) return this.#repeat(existing, type, data);
       }
       const now = this.now();
       let event;
@@ -88,13 +90,21 @@ export class EventService {
         // of a raw constraint error surfacing as 500.
         if (input.idempotencyKey && EventService.#isUniqueViolation(err)) {
           const existing = this.events.byIdempotencyKey(source, input.idempotencyKey);
-          if (existing) return { event: existing, deliveries: this.deliveries.forEvent(existing.id), duplicate: true };
+          if (existing) return this.#repeat(existing, type, data);
         }
         throw err;
       }
       const targets = this.subscriptions.active().filter((s) => EventService.wants(s, event));
       return { event, deliveries: targets.map((s) => this.#queue(event, s, now)), duplicate: false };
     });
+  }
+
+  /** The answer to a known idempotency key. @param {EventRow} event @param {string} type @param {string} data JSON */
+  #repeat(event, type, data) {
+    if (event.type !== type || (event.data !== data && !isDeepStrictEqual(JSON.parse(event.data), JSON.parse(data)))) {
+      throw new WebhookError('IDEMPOTENCY_MISMATCH', 'this Idempotency-Key was used for a different event');
+    }
+    return { event, deliveries: this.deliveries.forEvent(event.id), duplicate: true };
   }
 
   /**

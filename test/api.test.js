@@ -103,6 +103,10 @@ test('API: publish, fan-out, idempotency, events, deliveries, test, replay, rede
   assert.deepEqual([json(res).deliveries, json(res).duplicate, event.source, event.idempotencyKey, event.test], [2, false, 'shop-backend', 'ord-42-key', false]);
   res = await app.inject({ method: 'POST', url: '/v1/events', headers: { ...bearer(PUBLISH_KEY), 'idempotency-key': 'ord-42-key' }, payload: { type: 'order.paid', data: { orderId: 42 } } });
   assert.deepEqual([res.statusCode, json(res).duplicate, json(res).event.id, res.headers['idempotent-replayed']], [200, true, event.id, 'true']);
+  for (const payload of [{ type: 'order.paid', data: { orderId: 43 } }, { type: 'order.refunded', data: { orderId: 42 } }]) {
+    res = await app.inject({ method: 'POST', url: '/v1/events', headers: { ...bearer(PUBLISH_KEY), 'idempotency-key': 'ord-42-key' }, payload });
+    assert.deepEqual([res.statusCode, json(res).error.code], [409, 'IDEMPOTENCY_MISMATCH'], 'another event under a known key is not taken for delivered');
+  }
   res = await app.inject({ method: 'POST', url: '/v1/events', headers: bearer(PUBLISH_KEY), payload: { type: 'Bad Type', data: {} } });
   assert.equal(json(res).error.code, 'INVALID_EVENT_TYPE');
   assert.equal((await app.inject({ method: 'POST', url: '/v1/events', headers: bearer(PUBLISH_KEY), payload: { type: 'a', data: 'x'.repeat(70_000) } })).statusCode, 413);

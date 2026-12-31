@@ -95,6 +95,19 @@ test('ordered subscription: lease expiry + reclaim still fences correctly — N+
   assert.equal(c2.id, d2.id);
 });
 
+test('ordered subscription with a rate limit: a retried delivery is claimed again although newer ones have been due for longer', () => {
+  const t = testService();
+  t.subscriptionService.create({ name: 's', url: 'https://api.partner.example/x', events: ['*'], ordered: true, maxPerSecond: 2 }, 'console');
+  const ids = Array.from({ length: 6 }, (_, i) => t.eventService.publish({ type: 'x', data: { i } }, 'src').deliveries[0]);
+  const sub = ids[0].subscription_id;
+  const claim = (/** @type {number} */ tokens) => t.deliveries.claim(t.clock.now(), 100, 30_000, 5, { [sub]: tokens });
+  const [first] = claim(2);
+  t.deliveries.finish(first.id, String(first.owner_token), { status: 'retrying', finishedAt: null, durationMs: 1, httpStatus: 503, response: null, error: 'x', attempts: [], nextAttemptAt: t.clock.now() + 5_000 });
+  t.clock.advance(5_000);
+  assert.deepEqual(claim(0).map((d) => d.id), [], 'no token, no delivery');
+  assert.deepEqual(claim(1).map((d) => d.id), [ids[0].id]);
+});
+
 // ---------------------------------------------------------------- unordered: per-subscription cap
 
 test('unordered subscription: a single claim() call never exceeds the configured cap for that subscription, even with unlimited free slots', () => {
@@ -205,7 +218,7 @@ test('regression: idempotent concurrent publish (Stage 6) still falls back to th
   const t = testService();
   t.subscriptionService.create({ name: 's', url: 'https://api.partner.example/x', events: ['*'], ordered: true }, 'console');
   const first = t.eventService.publish({ type: 'x', data: { a: 1 }, idempotencyKey: 'key-1' }, 'src');
-  const second = t.eventService.publish({ type: 'x', data: { a: 2 }, idempotencyKey: 'key-1' }, 'src');
+  const second = t.eventService.publish({ type: 'x', data: { a: 1 }, idempotencyKey: 'key-1' }, 'src');
   assert.equal(second.duplicate, true);
   assert.equal(second.event.id, first.event.id);
   assert.equal(second.deliveries.length, first.deliveries.length);

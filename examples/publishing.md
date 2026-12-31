@@ -19,7 +19,7 @@ curl -s -X POST $WH/v1/events \
 
 ## Idempotency
 
-Publishing is often done from a request handler that may be retried. Send an `Idempotency-Key` header (8-255 characters of `A-Z a-z 0-9 . _ : -`, unique per publishing key): a repeat returns `200` with `duplicate: true`, `Idempotent-Replayed: true`, the original event, and queues nothing new. Unlike the 24 h replay window of other POSTs, an event key holds for as long as the event is kept. Keys are scoped to the API key id, so two backends can use the same key text.
+Publishing is often done from a request handler that may be retried. Send an `Idempotency-Key` header (8-255 characters of `A-Z a-z 0-9 . _ : -`, unique per publishing key): a repeat returns `200` with `duplicate: true`, `Idempotent-Replayed: true`, the original event, and queues nothing new. The same key with another `type` or other `data` is `409 IDEMPOTENCY_MISMATCH`: two events must never share a key. Unlike the 24 h replay window of other POSTs, an event key holds for as long as the event is kept. Keys are scoped to the API key id, so two backends can use the same key text.
 
 ## Size and rate
 

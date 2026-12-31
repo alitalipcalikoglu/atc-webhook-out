@@ -112,7 +112,7 @@ curl -s -X POST http://localhost:3009/v1/events \
 
 - Ids use the platform's one format: subscriptions `sub_…`, events `evt_…`, deliveries `dlv_…` (`<prefix>_<time><random>`; the delivery id is also the `x-webhook-delivery` header).
 - Lists answer `{ items, nextCursor }`; pass `nextCursor` back as `cursor`. Cursors are opaque (bulk redeliver's too); one the route did not issue is `400 INVALID_CURSOR`.
-- `POST /v1/events` deduplicates by the `Idempotency-Key` header for as long as the event is kept. Test, replay, redeliver (single and bulk) and cancel honour `Idempotency-Key` with the platform's 24 h replay (per API key and caller). Subscription create and rotate answer with the signing secret and never replay.
+- `POST /v1/events` deduplicates by the `Idempotency-Key` header for as long as the event is kept; a known key with another `type` or other `data` is `409 IDEMPOTENCY_MISMATCH`. Test, replay, redeliver (single and bulk) and cancel honour `Idempotency-Key` with the platform's 24 h replay (per API key and caller). Subscription create and rotate answer with the signing secret and never replay.
 
 ## Examples
 
